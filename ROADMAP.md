@@ -1,0 +1,55 @@
+# Hike3D roadmap
+
+## ✅ Stage 1: core viewer (done)
+
+- 3D terrain map (MapLibre + free AWS elevation tiles), with Topo / Satellite / Streets basemaps, hillshade and a marked-hiking-trails overlay
+- GPX import by drag-and-drop or file picker, multiple files at once, duplicates skipped
+- Library saved in the browser, grouped by region, searchable, with trailhead pins when zoomed out
+- Per-hike stats: distance, gain/loss, high/low point, estimated or moving time, difficulty
+- Elevation profile coloured by grade, linked both ways with the map (hover and scrub)
+- 3D flythrough: smoothed follow camera, orbit/tilt/zoom while flying, speed control, scrubbing, travelled-route highlight
+- Works on phones (drawer sidebar)
+
+## ✅ Stage 2: library & data (done)
+
+- **Completed / Planned status** with the date hiked. Set it on the hike page or from the list; recordings with timestamps arrive as Completed. Completed = solid line and filled pin, planned = dashed line and hollow pin.
+- Edit name, region, tags and notes; click a tag to filter
+- Filter by status, search (name, region, tags, notes), and sort (region, name, distance, gain, date completed, recently added); the map follows the list
+- Stats dashboard: progress, completed vs still-to-do totals, by region, distance by year, records
+- Backup to a single `.json` file, and restore/merge (newest edit wins)
+- Elevation from the terrain model, automatic when a file has none, switchable per hike
+- Import KML, TCX and GeoJSON besides GPX (KMZ and FIT give a helpful message instead)
+- Colour the selected route by elevation or steepness, with legends; the profile uses the same steepness classes
+
+### Possible Stage 2 extras (not done)
+- FIT and KMZ import (both need a decoder library)
+- Bulk actions (select several hikes, tag or delete them together)
+- Trips: group hikes into a named trip with its own map and totals
+
+## Stage 3: cinematic flythrough
+
+- Camera modes: follow, high drone, first-person, slow orbit at the summit
+- Geotagged photos (EXIF) placed along the route, shown during the flythrough
+- Pause and caption at waypoints
+- **Export the flythrough as a video** (WebM/MP4) to share
+- Real-pace playback from GPX timestamps; sun position / time-of-day lighting
+
+## Stage 4: discovery & planning (AllTrails / maps.me-like)
+
+- Place search (geocoding)
+- Clickable OpenStreetMap trails with names and info
+- Route planner: click to draw a route that snaps to trails, with a live elevation profile and GPX export
+- Phone use in the field: installable app (PWA), offline map caching, "you are here" GPS, recording new tracks
+
+## Stage 5: hosting, accounts & sharing
+
+- Publish as a static website (possible today, see README)
+- Optional backend (e.g. Supabase) for accounts, sync across devices, and share links for single hikes
+- Paid/keyed tile provider (MapTiler, Stadia, Thunderforest) for public traffic
+
+## Notes / known issues
+
+- **MapLibre 5.24 terrain bugs:** animated moves left the camera inside mountains. Small guarded patches live in `patchTerrainEaseElevation()` in `js/map.js`. Re-test the 3D camera if you upgrade MapLibre.
+- **Tile usage policies:** OpenStreetMap and OpenTopoMap tiles are fine for personal use, but not for a busy public site. Switch to a keyed provider before launch.
+- **Storage:** the library lives in this browser only. Use **Backup** regularly until accounts/sync exist (Stage 5).
+- **Coordinates:** the Yunnan GPX files line up with satellite imagery, so they are WGS-84. GPX exported by some Chinese apps uses GCJ-02 and would show ~300–500 m offset; a conversion toggle can be added if that comes up.

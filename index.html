@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hike3D</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css" />
+  <link rel="stylesheet" href="css/style.css" />
+  <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
+</head>
+<body>
+  <div id="app">
+    <!-- ───────────── Sidebar ───────────── -->
+    <aside id="sidebar">
+      <header class="brand">
+        <svg viewBox="0 0 32 32" class="logo" aria-hidden="true"><path d="M2 27 12 9l6 10 4-6 8 14z" /></svg>
+        <span class="brand-name">Hike3D</span>
+        <button id="btn-add" class="btn btn-primary btn-sm" title="Import GPX, KML, TCX or GeoJSON files">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg> Add hikes
+        </button>
+        <input id="file-input" type="file" accept=".gpx,.kml,.tcx,.geojson,.json" multiple hidden />
+        <input id="restore-input" type="file" accept=".json,application/json" hidden />
+      </header>
+
+      <!-- Library view -->
+      <section id="view-library" class="view">
+        <div class="lib-summary" id="lib-summary"></div>
+        <div class="chips" id="status-chips">
+          <button class="chip active" data-status="all">All <span class="n"></span></button>
+          <button class="chip" data-status="completed">
+            <svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg> Completed <span class="n"></span>
+          </button>
+          <button class="chip" data-status="planned">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" stroke-dasharray="3 2.6" /></svg> Planned <span class="n"></span>
+          </button>
+        </div>
+        <div class="lib-tools">
+          <div class="search">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+            <input id="search" type="search" placeholder="Search name, region, tag…" autocomplete="off" />
+          </div>
+          <label class="sort" title="Sort hikes">
+            <svg viewBox="0 0 24 24"><path d="M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3" /></svg>
+            <select id="sel-sort">
+              <option value="region">Region</option>
+              <option value="name">Name</option>
+              <option value="distance">Distance</option>
+              <option value="gain">Elevation gain</option>
+              <option value="completed">Date completed</option>
+              <option value="added">Recently added</option>
+            </select>
+          </label>
+        </div>
+        <ul id="track-list" class="track-list"></ul>
+        <div id="lib-empty" class="lib-empty" hidden>
+          <p>No hikes yet.</p>
+          <p class="muted">Drop <b>.gpx</b>, <b>.kml</b>, <b>.tcx</b> or <b>.geojson</b> files anywhere on the page, or use <b>Add hikes</b>.</p>
+        </div>
+      </section>
+
+      <!-- Stats view -->
+      <section id="view-stats" class="view" hidden>
+        <button id="btn-stats-back" class="btn btn-ghost btn-sm back">
+          <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6" /></svg> Library
+        </button>
+        <h2 class="view-title">Your hiking stats</h2>
+        <div id="stats-body"></div>
+      </section>
+
+      <!-- Track detail view -->
+      <section id="view-track" class="view" hidden>
+        <button id="btn-back" class="btn btn-ghost btn-sm back">
+          <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6" /></svg> Library
+        </button>
+        <div class="trk-head">
+          <div class="trk-region" id="d-region"></div>
+          <h2 id="d-name"></h2>
+          <div class="badges" id="d-badges"></div>
+        </div>
+
+        <div class="status-box" id="status-box">
+          <div class="status-toggle" id="status-seg" role="radiogroup" aria-label="Hike status">
+            <button data-status="planned" role="radio">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" stroke-dasharray="3 2.6" /></svg> Planned
+            </button>
+            <button data-status="completed" role="radio">
+              <svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg> Completed
+            </button>
+          </div>
+          <label class="date-field" id="completed-date-wrap">
+            <span>Hiked on</span>
+            <input type="date" id="inp-completed" />
+          </label>
+        </div>
+
+        <p id="d-desc" class="trk-desc"></p>
+        <div id="d-tags" class="tags"></div>
+        <div id="d-notes" class="notes"></div>
+
+        <form id="edit-form" class="edit-form" hidden autocomplete="off">
+          <label>Name <input name="title" required maxlength="120" /></label>
+          <label>Region <input name="region" list="region-list" maxlength="60" placeholder="e.g. Tengchong" /></label>
+          <datalist id="region-list"></datalist>
+          <label>Tags <input name="tags" maxlength="200" placeholder="Comma separated — e.g. Yunnan 2026, family" /></label>
+          <label>Notes <textarea name="notes" rows="4" maxlength="4000" placeholder="Trail conditions, who you went with, what to bring…"></textarea></label>
+          <div class="form-actions">
+            <button type="button" id="btn-edit-cancel" class="btn btn-ghost btn-sm">Cancel</button>
+            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+          </div>
+        </form>
+
+        <div class="stats" id="d-stats"></div>
+        <div class="elev-src" id="d-elev-src"></div>
+        <button id="btn-fly" class="btn btn-primary btn-block">
+          <svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z" class="fill" /></svg> Fly through in 3D
+        </button>
+        <div class="actions">
+          <button id="btn-edit" class="btn btn-ghost btn-sm" title="Edit name, region, tags and notes">
+            <svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z" /></svg> Edit
+          </button>
+          <button id="btn-zoom" class="btn btn-ghost btn-sm" title="Zoom to route">
+            <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg> Zoom
+          </button>
+          <button id="btn-download" class="btn btn-ghost btn-sm" title="Download as GPX">
+            <svg viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14" /></svg> GPX
+          </button>
+          <button id="btn-delete" class="btn btn-ghost btn-sm danger" title="Delete from library">
+            <svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" /></svg> Delete
+          </button>
+        </div>
+        <div id="d-waypoints" class="waypoints"></div>
+      </section>
+
+      <footer class="side-foot" id="side-foot">
+        <button id="btn-stats" class="btn btn-ghost btn-sm" title="Totals by year and region">
+          <svg viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7" /></svg> Stats
+        </button>
+        <button id="btn-backup" class="btn btn-ghost btn-sm" title="Download a backup of your whole library">
+          <svg viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14" /></svg> Backup
+        </button>
+        <button id="btn-restore" class="btn btn-ghost btn-sm" title="Restore hikes from a backup file">
+          <svg viewBox="0 0 24 24"><path d="M12 16V5m0 0-4 4m4-4 4 4M5 20h14" /></svg> Restore
+        </button>
+      </footer>
+    </aside>
+
+    <!-- ───────────── Main ───────────── -->
+    <main id="main">
+      <div id="map-wrap">
+        <div id="map"></div>
+
+        <button id="btn-sidebar" class="btn btn-icon map-btn" title="Toggle library">
+          <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+        </button>
+
+        <!-- Layers panel -->
+        <div id="layers" class="panel layers">
+          <button id="btn-layers" class="layers-head" title="Show / hide map layers">
+            <svg viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5" /></svg>
+            <span>Map layers</span>
+            <svg viewBox="0 0 24 24" class="chev"><path d="m6 9 6 6 6-6" /></svg>
+          </button>
+          <div class="seg" id="basemap-seg"></div>
+          <label class="row"><input type="checkbox" id="chk-terrain" /> 3D terrain</label>
+          <label class="row slider-row" id="exag-row">
+            <span>Exaggeration</span>
+            <input type="range" id="rng-exag" min="1" max="3" step="0.1" />
+            <output id="out-exag"></output>
+          </label>
+          <label class="row"><input type="checkbox" id="chk-hillshade" /> Hillshade</label>
+          <label class="row"><input type="checkbox" id="chk-trails" /> Marked hiking trails</label>
+          <label class="row"><input type="checkbox" id="chk-all" /> Show all my hikes</label>
+          <div class="row-label">Selected route colour</div>
+          <div class="seg" id="routecolor-seg"></div>
+          <div class="route-legend" id="route-legend"></div>
+        </div>
+
+        <div id="map-tooltip" class="map-tooltip" hidden></div>
+        <div id="fly-hint" class="fly-hint" hidden>Drag to orbit · scroll to zoom · <kbd>Space</kbd> play/pause · <kbd>Esc</kbd> exit</div>
+      </div>
+
+      <!-- Bottom panel: flythrough controls + elevation profile -->
+      <div id="bottom" hidden>
+        <div class="fly-bar">
+          <button id="btn-play" class="btn btn-primary btn-icon" title="Play / pause (Space)"></button>
+          <button id="btn-restart" class="btn btn-ghost btn-icon" title="Restart">
+            <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.7M4 4v4h4" /></svg>
+          </button>
+          <div class="readout">
+            <span id="ro-dist" class="mono">0.00 km</span><span class="muted"> / <span id="ro-total"></span></span>
+            <span class="sep"></span>
+            <span id="ro-ele" class="mono"></span>
+            <span id="ro-grade" class="mono muted"></span>
+          </div>
+          <div class="spacer"></div>
+          <label class="speed" title="Playback speed">
+            <svg viewBox="0 0 24 24"><path d="M12 13l4-4M4.9 19a9 9 0 1 1 14.2 0" /></svg>
+            <select id="sel-speed">
+              <option value="0.25">0.25×</option>
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="2">2×</option>
+              <option value="4">4×</option>
+              <option value="8">8×</option>
+            </select>
+          </label>
+          <button id="btn-exit-fly" class="btn btn-ghost btn-sm" hidden>Exit 3D view</button>
+        </div>
+        <div class="profile-wrap">
+          <canvas id="profile"></canvas>
+          <div class="grade-legend" id="grade-legend" title="Steepness"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div id="drop-overlay" hidden>
+    <div class="drop-card">
+      <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0-4 4m4-4 4 4M5 20h14" /></svg>
+      <div>Drop GPX, KML, TCX or GeoJSON files to import</div>
+      <div class="muted small">…or a Hike3D backup (.json) to restore</div>
+    </div>
+  </div>
+  <div id="toasts"></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,78 @@
+# Hike3D
+
+A browser-based hiking map: import your GPX (or KML/TCX/GeoJSON) tracks, keep track of which hikes you've completed, see them on 3D terrain (topo, satellite or street maps), check distance, elevation and grade, and fly through the route in 3D.
+
+It's a plain static site (HTML + JavaScript modules, no build step), so the same folder you run locally can be uploaded to any static web host.
+
+## Run it locally
+
+```powershell
+python serve.py --open
+```
+
+That serves the folder at http://localhost:8765 with caching off, so edits show up on refresh. (A local server is needed because browsers block JS modules opened straight from `file://`.)
+
+## Using it
+
+- **Import:** drag files anywhere onto the page, or click **Add hikes**.
+  - Formats: GPX, KML, TCX and GeoJSON. Many files at once are fine; duplicates are skipped.
+  - If a file has no elevation, it's filled in from the terrain model automatically.
+- **Completed or planned:** every hike is either **Planned** or **Completed** (with the date you hiked it).
+  - Toggle it on the hike page, or tick the circle next to it in the library.
+  - Files with timestamps (recorded on a watch or phone) arrive as Completed on their recorded date; plain routes arrive as Planned.
+  - On the map, completed hikes are solid lines with filled pins; planned hikes are dashed lines with hollow pins.
+- **Library:**
+  - Filter by All / Completed / Planned.
+  - Search by name, region, tag or notes.
+  - Sort by region, name, distance, elevation gain, date completed or recently added. The map shows the same hikes as the list.
+  - Hikes are grouped by region. On import the region comes from the part of the name before ` - ` (e.g. `Tengchong - Yunfeng Mountain`).
+- **Hike page:**
+  - Stats: distance, gain/loss, high/low point, estimated or moving time, and difficulty.
+  - **Edit** lets you change the name, region, tags and notes. Click a tag to see every hike with it.
+  - Elevation source can be switched between GPS (from the file) and the terrain model.
+  - Download as GPX, or delete.
+- **Stats** (sidebar footer): progress, totals for completed and still-to-do hikes, progress by region, distance by year, and records (longest, most climbing, highest).
+- **Backup / Restore** (sidebar footer):
+  - **Backup** downloads your whole library, including status, notes and tags, as one `.json` file. Do this now and then: hikes live only in this browser's storage.
+  - **Restore** (or dropping the file on the page) merges it back in, keeping whichever copy of each hike was edited most recently.
+- **Map layers** (top right):
+  - Topo / Satellite / Streets.
+  - 3D terrain and exaggeration, hillshade, marked hiking trails.
+  - Show all my hikes.
+  - **Selected route colour**: Solid / Elevation / Steepness, with a legend.
+- **Elevation profile:** coloured by steepness class (legend top right). Hover to see the point on the map; click or drag to scrub.
+- **Flythrough:** press **Fly through in 3D** or ▶.
+  - Drag to orbit, drag up/down to tilt, scroll to zoom, double-click to reset.
+  - `Space` plays/pauses, `←`/`→` seek, `Esc` exits.
+  - Speed goes from 0.25× to 8×.
+
+## Deploying
+
+Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify Drop, Cloudflare Pages, GitHub Pages and so on. No server code is needed. Before real public traffic, see the tile-usage notes in [ROADMAP.md](ROADMAP.md).
+
+## Project layout
+
+| Path | What it does |
+| --- | --- |
+| `index.html` | Page structure |
+| `css/style.css` | All styling (dark UI, mobile drawer under 800 px) |
+| `js/main.js` | App wiring: library (filters, sorting, status, editing, backup), selection, UI and map events |
+| `js/model.js` | Hike record fields, defaults/migration, derived track, backup format |
+| `js/map.js` | MapLibre setup, basemaps, terrain, track layers, route colouring, and MapLibre 5.24 terrain workarounds |
+| `js/flythrough.js` | 3D follow camera along the route |
+| `js/profile.js` | Canvas elevation profile |
+| `js/stats-view.js` | Stats dashboard |
+| `js/formats.js` | KML / TCX / GeoJSON parsers and file-type detection |
+| `js/gpx.js` | GPX parser and exporter |
+| `js/dem.js` | Elevation lookup straight from terrain tiles |
+| `js/colors.js` | Data colour ramps (elevation, steepness) |
+| `js/geo.js` | Distance, stats, resampling, heading smoothing, formatting |
+| `js/store.js` | IndexedDB persistence |
+| `serve.py` | No-cache local dev server |
+
+## Data sources
+
+- Map engine: [MapLibre GL JS](https://maplibre.org) 5.24.0 (from the unpkg CDN)
+- Terrain: [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (Terrarium encoding, free, no key)
+- Basemaps: OpenTopoMap, Esri World Imagery, OpenStreetMap
+- Trail overlay: Waymarked Trails

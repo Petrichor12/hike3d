@@ -1,0 +1,96 @@
+// Hike records: what's stored, defaults for older/imported records, and the derived in-memory track.
+import { cumulativeDistances, computeStats, bounds, haversine } from './geo.js';
+
+/** Identity colours for routes (assigned in order on import, never re-shuffled). */
+export const PALETTE = ['#ff7a45', '#4cc9f0', '#f72585', '#b5e48c', '#ffd166', '#9b5de5', '#06d6a0', '#ef476f', '#00bbf9', '#fee440', '#f15bb5', '#90be6d'];
+
+export const STATUSES = {
+  completed: { label: 'Completed' },
+  planned: { label: 'Planned' },
+};
+
+/** Fields persisted in IndexedDB and in backups. Everything else on a track is derived. */
+const FIELDS = [
+  'id', 'name', 'title', 'region', 'desc', 'notes', 'tags', 'status', 'completedOn',
+  'fileName', 'format', 'color', 'addedAt', 'updatedAt', 'gpx', 'points', 'waypoints', 'eleSource', 'demEle',
+];
+
+const pad = (n) => String(n).padStart(2, '0');
+/** Local calendar date (YYYY-MM-DD) for a timestamp. */
+export const isoDate = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+export const todayIso = () => isoDate(Date.now());
+
+/** "Tengchong - Yunfeng Mountain" → { region: "Tengchong", title: "Yunfeng Mountain" } */
+export function splitName(name) {
+  const m = /^(.+?)\s+[-–—]\s+(.+)$/.exec(name || '');
+  return m ? { region: m[1].trim(), title: m[2].trim() } : { region: '', title: (name || 'Untitled hike').trim() };
+}
+
+export const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+
+/** Fill in defaults so records from Stage 1 (or fresh imports) have every Stage 2 field. */
+export function normalizeRecord(rec) {
+  const r = { ...rec };
+  if (r.title == null) {
+    const s = splitName(r.name);
+    r.title = s.title;
+    if (r.region == null) r.region = s.region;
+  }
+  r.region = r.region || '';
+  r.desc = r.desc || '';
+  r.notes = r.notes || '';
+  r.tags = Array.isArray(r.tags) ? r.tags : [];
+  r.waypoints = Array.isArray(r.waypoints) ? r.waypoints : [];
+  if (!STATUSES[r.status]) {
+    // A recording with timestamps was almost certainly hiked; a plain route is a plan.
+    const t0 = r.points?.[0]?.[3];
+    r.status = t0 ? 'completed' : 'planned';
+    r.completedOn = t0 ? isoDate(t0) : null;
+  }
+  if (r.status !== 'completed') r.completedOn = null;
+  r.completedOn = r.completedOn || null;
+  r.eleSource = r.eleSource === 'dem' && Array.isArray(r.demEle) ? 'dem' : 'gpx';
+  r.format = r.format || 'gpx';
+  r.addedAt = r.addedAt || Date.now();
+  r.updatedAt = r.updatedAt || r.addedAt;
+  return r;
+}
+
+export const hasGpsElevation = (points) => points.filter((p) => p[2] != null).length >= points.length * 0.5;
+
+/** Points with the elevation source the user picked (GPS from the file, or sampled from the terrain model). */
+export function effectivePoints(rec) {
+  if (rec.eleSource === 'dem' && Array.isArray(rec.demEle) && rec.demEle.length === rec.points.length) {
+    return rec.points.map((p, i) => [p[0], p[1], rec.demEle[i], p[3]]);
+  }
+  return rec.points;
+}
+
+let fidSeq = 1;
+/** Build the in-memory track: record fields + derived geometry/stats. `prev` keeps the map feature id stable. */
+export function buildTrack(rec, prev) {
+  const r = normalizeRecord(rec);
+  const pts = effectivePoints(r);
+  const dist = cumulativeDistances(pts);
+  return { ...r, pts, dist, fid: prev?.fid ?? fidSeq++, stats: computeStats(pts, dist), bounds: bounds(pts), rs: null };
+}
+
+export function toRecord(t) {
+  const out = {};
+  for (const k of FIELDS) if (t[k] !== undefined) out[k] = t[k];
+  return out;
+}
+
+export const isLoop = (t) => t.stats.distance > 500 && haversine(t.points[0], t.points[t.points.length - 1]) < 120;
+export const displayName = (t) => (t.region ? `${t.region} - ${t.title}` : t.title);
+
+/* ── Backup ────────────────────────────────────────── */
+export function makeBackup(tracks) {
+  return JSON.stringify({ app: 'hike3d', version: 2, exportedAt: new Date().toISOString(), tracks: tracks.map(toRecord) });
+}
+
+export function parseBackup(text) {
+  const j = JSON.parse(text);
+  if (j?.app !== 'hike3d' || !Array.isArray(j.tracks)) throw new Error('not a Hike3D backup');
+  return j.tracks.filter((r) => r && r.id && Array.isArray(r.points) && r.points.length >= 2);
+}

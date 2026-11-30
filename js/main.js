@@ -1,0 +1,803 @@
+// App wiring: library (status, filters, sorting, editing, backup), selection, map, profile and flythrough.
+/* global maplibregl */
+import { toGPX } from './gpx.js';
+import { parseTrackFile, detectFormat } from './formats.js';
+import { resample, bounds, difficulty, fmtDist, fmtEle, fmtDuration } from './geo.js';
+import {
+  createMap, BASEMAPS, setBasemap, setLayerVisible, setTerrain, setTracksData, setSelectedData,
+  routeGradient, flyToBounds,
+} from './map.js';
+import {
+  PALETTE, buildTrack, toRecord, newId, isLoop, todayIso, splitName, hasGpsElevation, makeBackup, parseBackup,
+} from './model.js';
+import { sampleElevations } from './dem.js';
+import { GRADE_CLASSES, ELEVATION_RAMP, cssGradient } from './colors.js';
+import { statsHTML } from './stats-view.js';
+import { ElevationProfile } from './profile.js';
+import { Flythrough } from './flythrough.js';
+import * as store from './store.js';
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+const esc = (s) => String(s ?? '').replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' })[c]);
+
+const ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" class="fill"/></svg>';
+const ICON_PAUSE = '<svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" class="fill"/></svg>';
+const ICON_CHECK = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="m7.5 12.3 3 3 6-6.3" /></svg>';
+const ICON_TODO = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke-dasharray="3.2 2.8" /></svg>';
+const ICON_CHECK_SM = '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>';
+const km = (m) => `${(m / 1000).toFixed(2)} km`;
+const onMap = (marker) => marker.getElement().isConnected;
+const isMobile = () => window.matchMedia('(max-width: 800px)').matches;
+const fmtDate = (iso) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '');
+
+/* ── Settings ─────────────────────────────────────── */
+const SETTINGS_KEY = 'hike3d.settings';
+const settings = {
+  basemap: 'topo', terrain: true, exaggeration: 1.3, hillshade: true, trails: false, showAll: true,
+  layersOpen: !isMobile(), routeColor: 'solid', sort: 'region', statusFilter: 'all',
+};
+try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}); } catch { /* ignore */ }
+const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* ignore */ } };
+if (!BASEMAPS[settings.basemap]) settings.basemap = 'topo';
+
+/* ── State ────────────────────────────────────────── */
+const tracks = new Map(); // id → track
+let selected = null;
+let view = 'library';
+let lastGradientP = -1;
+
+const map = createMap('map', settings);
+const mapLoaded = new Promise((r) => map.once('load', r));
+new ResizeObserver(() => map.resize()).observe($('#map'));
+// Terrain goes blank if devicePixelRatio changes (e.g. window dragged to another monitor) — re-apply it.
+(function watchDpr() {
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => {
+    map.setPixelRatio(devicePixelRatio);
+    watchDpr();
+  }, { once: true });
+})();
+
+const fly = new Flythrough(map, {
+  onProgress,
+  onState: onFlyState,
+  onFinish: () => selected && zoomToTrack(selected, 2400),
+});
+const profile = new ElevationProfile($('#profile'), {
+  onHover: showHover,
+  onSeek: (d) => fly.seek(d),
+});
+
+const startMarker = new maplibregl.Marker({ element: el('div', 'mk-start') });
+const endMarker = new maplibregl.Marker({ element: el('div', 'mk-end') });
+const hikerMarker = new maplibregl.Marker({ element: el('div', 'mk-hiker') });
+const hoverMarker = new maplibregl.Marker({ element: el('div', 'mk-hover') });
+let wptMarkers = [];
+
+/* ── Persistence helpers ──────────────────────────── */
+function save(t) {
+  return store.putTrack(toRecord(t)).catch((e) => {
+    console.error('Save failed', e);
+    toast('Couldn’t save to browser storage', true);
+  });
+}
+
+/** Apply field changes to a track, rebuild derived data, persist, and refresh whatever shows it. */
+function updateTrack(t, changes, { geometry = false } = {}) {
+  const next = buildTrack({ ...toRecord(t), ...changes, updatedAt: Date.now() }, t);
+  if (!geometry) next.rs = t.rs;
+  tracks.set(t.id, next);
+  if (selected?.id === t.id) selected = next;
+  save(next);
+  refreshLibrary();
+  if (selected?.id === t.id) {
+    if (geometry) select(t.id, { zoom: false });
+    else renderDetail(next);
+  }
+  return next;
+}
+
+/* ── Import (track files + backups) ───────────────── */
+async function importFiles(fileList) {
+  const added = [];
+  let skipped = 0;
+  const failed = [];
+  for (const f of [...fileList]) {
+    let text;
+    try { text = await f.text(); } catch (e) { failed.push(`${f.name} (${e.message})`); continue; }
+    const format = detectFormat(f.name, text);
+    if (format === 'backup') { await restoreBackup(text, f.name); continue; }
+    let parsed;
+    try {
+      parsed = parseTrackFile(text, f.name, format);
+    } catch (e) {
+      failed.push(`${f.name} (${e.message})`);
+      continue;
+    }
+    for (const p of parsed) {
+      if ([...tracks.values()].some((t) => t.name === p.name && t.points.length === p.points.length)) { skipped++; continue; }
+      const rec = {
+        id: newId(), name: p.name, desc: p.desc, fileName: f.name, format,
+        color: PALETTE[(tracks.size + added.length) % PALETTE.length], addedAt: Date.now(),
+        gpx: format === 'gpx' && parsed.length === 1 ? text : null, points: p.points, waypoints: p.waypoints,
+      };
+      if (!hasGpsElevation(p.points)) {
+        try {
+          rec.demEle = await sampleElevations(p.points);
+          rec.eleSource = 'dem';
+        } catch (e) {
+          console.warn('Terrain elevation failed', e);
+          toast(`${p.name}: no elevation in file and terrain lookup failed`, true);
+        }
+      }
+      const t = buildTrack(rec);
+      tracks.set(t.id, t);
+      added.push(t);
+      save(t);
+    }
+  }
+  refreshLibrary();
+  if (added.length) {
+    const fromDem = added.filter((t) => t.eleSource === 'dem').length;
+    toast(`Imported ${added.length} hike${added.length > 1 ? 's' : ''}${skipped ? ` · ${skipped} already in library` : ''}${fromDem ? ` · elevation for ${fromDem} taken from terrain` : ''}`);
+  } else if (skipped) toast(`${skipped === 1 ? 'That hike is' : 'Those hikes are'} already in your library`);
+  failed.forEach((m) => toast(`Couldn't read ${m}`, true));
+  if (added.length === 1) select(added[0].id);
+  else if (added.length > 1) { if (selected) deselect(); fitTracks(added); }
+}
+
+async function restoreBackup(text, fileName = 'backup') {
+  let records;
+  try { records = parseBackup(text); } catch (e) { return toast(`Couldn't restore ${fileName} (${e.message})`, true); }
+  let restored = 0, kept = 0;
+  for (const rec of records) {
+    const existing = tracks.get(rec.id);
+    if (existing && (existing.updatedAt || 0) >= (rec.updatedAt || 0)) { kept++; continue; }
+    try {
+      const t = buildTrack(rec, existing);
+      tracks.set(t.id, t);
+      if (selected?.id === t.id) selected = t;
+      await save(t);
+      restored++;
+    } catch (e) {
+      console.warn('Skipping broken backup record', rec?.name, e);
+    }
+  }
+  refreshLibrary();
+  if (selected) select(selected.id, { zoom: false });
+  toast(`Restored ${restored} hike${restored === 1 ? '' : 's'}${kept ? ` · ${kept} already up to date` : ''}`);
+  if (restored && !selected) fitTracks([...tracks.values()]);
+}
+
+function downloadFile(name, text, type) {
+  const a = el('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/* ── Library: filter, sort, render ────────────────── */
+function matchesSearch(t, q) {
+  if (!q) return true;
+  return `${t.title} ${t.region} ${t.desc} ${t.notes} ${t.tags.join(' ')}`.toLowerCase().includes(q);
+}
+
+const SORTERS = {
+  region: (a, b) => (a.region || '￿').localeCompare(b.region || '￿') || a.title.localeCompare(b.title),
+  name: (a, b) => a.title.localeCompare(b.title),
+  distance: (a, b) => b.stats.distance - a.stats.distance,
+  gain: (a, b) => (b.stats.gain || 0) - (a.stats.gain || 0),
+  completed: (a, b) => {
+    const ra = a.status === 'completed' ? (a.completedOn ? 0 : 1) : 2;
+    const rb = b.status === 'completed' ? (b.completedOn ? 0 : 1) : 2;
+    return ra - rb || (b.completedOn || '').localeCompare(a.completedOn || '') || a.title.localeCompare(b.title);
+  },
+  added: (a, b) => b.addedAt - a.addedAt,
+};
+
+/** Hikes matching the search box (before the status filter) and after it. */
+function filteredTracks() {
+  const q = $('#search').value.trim().toLowerCase();
+  const searched = [...tracks.values()].filter((t) => matchesSearch(t, q));
+  const shown = settings.statusFilter === 'all' ? searched : searched.filter((t) => t.status === settings.statusFilter);
+  return { searched, shown: shown.sort(SORTERS[settings.sort] || SORTERS.region) };
+}
+
+function refreshLibrary() {
+  renderSummary();
+  renderList();
+  updateMapTracks();
+  if (view === 'stats') renderStats();
+  const regions = [...new Set([...tracks.values()].map((t) => t.region).filter(Boolean))].sort();
+  $('#region-list').innerHTML = regions.map((r) => `<option value="${esc(r)}"></option>`).join('');
+}
+
+function renderSummary() {
+  const all = [...tracks.values()];
+  const done = all.filter((t) => t.status === 'completed');
+  const dist = done.reduce((a, t) => a + t.stats.distance, 0);
+  $('#lib-summary').innerHTML = all.length
+    ? `<b>${done.length}</b> of <b>${all.length}</b> hikes completed${done.length ? ` · <b>${fmtDist(dist)}</b> hiked` : ''}`
+    : '';
+  $('#lib-empty').hidden = all.length > 0;
+}
+
+function renderList() {
+  const { searched, shown } = filteredTracks();
+  const counts = { all: searched.length, completed: 0, planned: 0 };
+  for (const t of searched) counts[t.status]++;
+  for (const chip of $$('#status-chips .chip')) {
+    chip.classList.toggle('active', chip.dataset.status === settings.statusFilter);
+    chip.querySelector('.n').textContent = counts[chip.dataset.status];
+  }
+
+  const list = $('#track-list');
+  list.innerHTML = '';
+  const grouped = settings.sort === 'region' && shown.some((t) => t.region);
+  let lastRegion = null;
+  for (const t of shown) {
+    if (grouped && t.region !== lastRegion) {
+      list.appendChild(el('li', 'group-label', esc(t.region || 'No region')));
+      lastRegion = t.region;
+    }
+    const s = t.stats;
+    const done = t.status === 'completed';
+    const meta = [
+      fmtDist(s.distance),
+      s.gain != null ? `↑ ${fmtEle(s.gain)}` : null,
+      done && t.completedOn ? `<span class="done-date">✓ ${esc(fmtDate(t.completedOn))}</span>` : fmtDuration(s.movingTime || s.estTime),
+      !grouped && t.region ? esc(t.region) : null,
+    ].filter(Boolean).join(' · ');
+    const li = el('li', 'trk', `
+      <span class="swatch" style="--c:${t.color}"></span>
+      <div class="trk-main">
+        <div class="trk-name">${esc(t.title)}</div>
+        <div class="trk-meta">${meta}</div>
+      </div>
+      <button class="trk-check${done ? ' done' : ''}" title="${done ? 'Completed — click to mark as planned' : 'Planned — click to mark as completed'}" aria-label="${done ? 'Mark as planned' : 'Mark as completed'}" aria-pressed="${done}">${done ? ICON_CHECK : ICON_TODO}</button>`);
+    li.dataset.id = t.id;
+    li.addEventListener('click', () => select(t.id));
+    li.querySelector('.trk-check').addEventListener('click', (e) => { e.stopPropagation(); setStatus(t.id, done ? 'planned' : 'completed'); });
+    li.addEventListener('mouseenter', () => setHoverFeature(t));
+    li.addEventListener('mouseleave', () => setHoverFeature(null));
+    list.appendChild(li);
+  }
+  if (tracks.size && !shown.length) list.appendChild(el('li', 'lib-empty muted', 'No hikes match'));
+}
+
+function setStatus(id, status) {
+  const t = tracks.get(id);
+  if (!t || t.status === status) return;
+  const completedOn = status === 'completed' ? t.completedOn || todayIso() : null;
+  updateTrack(t, { status, completedOn });
+  toast(status === 'completed' ? `✓ ${t.title} marked as completed` : `${t.title} moved back to planned`);
+}
+
+let hoverFid = null;
+function setHoverFeature(t) {
+  const set = (fid, hover) => ['tracks', 'starts'].forEach((source) => map.getSource(source) && map.setFeatureState({ source, id: fid }, { hover }));
+  if (hoverFid != null) set(hoverFid, false);
+  hoverFid = t ? t.fid : null;
+  if (hoverFid != null) set(hoverFid, true);
+}
+
+function updateMapTracks() {
+  if (!map.getSource('tracks')) return;
+  const visible = settings.showAll ? filteredTracks().shown.filter((t) => t !== selected) : [];
+  setTracksData(map, visible);
+}
+
+function showView(name) {
+  view = name;
+  $('#view-library').hidden = name !== 'library';
+  $('#view-stats').hidden = name !== 'stats';
+  $('#view-track').hidden = name !== 'track';
+  if (name === 'stats') renderStats();
+}
+
+function renderStats() {
+  const body = $('#stats-body');
+  body.innerHTML = statsHTML(tracks.values());
+  body.querySelectorAll('[data-id]').forEach((b) => b.addEventListener('click', () => select(b.dataset.id)));
+}
+
+/* ── Selection & detail view ──────────────────────── */
+function select(id, { zoom = true } = {}) {
+  const t = tracks.get(id);
+  if (!t) return;
+  fly.stop(false);
+  selected = t;
+  if (!t.rs) t.rs = resample(t.pts, t.dist);
+
+  setSelectedData(map, t);
+  lastGradientP = -1;
+  applyRouteGradient(null);
+  updateMapTracks();
+  setHoverFeature(null);
+
+  const first = t.points[0], last = t.points[t.points.length - 1];
+  startMarker.setLngLat([first[0], first[1]]).addTo(map);
+  if (isLoop(t)) endMarker.remove();
+  else endMarker.setLngLat([last[0], last[1]]).addTo(map);
+  wptMarkers.forEach((m) => m.remove());
+  wptMarkers = t.waypoints.map((w) => {
+    const e = el('div', 'mk-wpt');
+    e.title = w.name + (w.desc ? ` — ${w.desc}` : '');
+    return new maplibregl.Marker({ element: e }).setLngLat([w.lon, w.lat]).addTo(map);
+  });
+  hikerMarker.remove();
+  hoverMarker.remove();
+
+  closeEditForm();
+  renderDetail(t);
+  showView('track');
+  $('#bottom').hidden = false;
+  profile.setData(t.rs);
+  fly.load(t.rs);
+  $('#ro-total').textContent = km(t.rs.total);
+  updateReadout(0);
+  renderRouteLegend();
+  if (isMobile()) $('#app').classList.add('sidebar-collapsed'); // show the map; details stay one tap away
+  if (zoom) zoomToTrack(t);
+}
+
+function deselect() {
+  fly.unload();
+  selected = null;
+  setSelectedData(map, null);
+  [startMarker, endMarker, hikerMarker, hoverMarker, ...wptMarkers].forEach((m) => m.remove());
+  wptMarkers = [];
+  profile.setData(null);
+  closeEditForm();
+  $('#bottom').hidden = true;
+  showView('library');
+  updateMapTracks();
+  renderRouteLegend();
+}
+
+function renderDetail(t) {
+  const s = t.stats;
+  const done = t.status === 'completed';
+  $('#d-region').textContent = t.region;
+  $('#d-name').textContent = t.title;
+  const diff = difficulty(s);
+  $('#d-badges').innerHTML = [
+    done ? `<span class="badge done">${ICON_CHECK_SM}Completed${t.completedOn ? ` ${esc(fmtDate(t.completedOn))}` : ''}</span>` : '<span class="badge planned">Planned</span>',
+    `<span class="badge diff-${diff.key}">${diff.label}</span>`,
+    `<span class="badge">${isLoop(t) ? 'Loop' : 'One way'}</span>`,
+  ].join('');
+
+  for (const b of $$('#status-seg button')) b.setAttribute('aria-checked', String(b.dataset.status === t.status));
+  $('#completed-date-wrap').hidden = !done;
+  $('#inp-completed').value = t.completedOn || '';
+  $('#inp-completed').max = todayIso();
+
+  $('#d-desc').textContent = t.desc || '';
+  $('#d-desc').hidden = !t.desc;
+  $('#d-tags').innerHTML = t.tags.map((g) => `<button class="tag" data-tag="${esc(g)}" title="Show hikes tagged “${esc(g)}”">${esc(g)}</button>`).join('');
+  $('#d-notes').textContent = t.notes || '';
+
+  const stat = (k, v) => {
+    const [num, unit] = String(v).split(' ');
+    return `<div class="stat"><div class="k">${k}</div><div class="v">${esc(num)}${unit ? `<small>${esc(unit)}</small>` : ''}</div></div>`;
+  };
+  const cells = [stat('Distance', fmtDist(s.distance))];
+  if (s.movingTime) cells.push(`<div class="stat"><div class="k">Moving time</div><div class="v">${fmtDuration(s.movingTime)}</div></div>`);
+  else cells.push(`<div class="stat"><div class="k">Est. hiking time</div><div class="v">${fmtDuration(s.estTime)}</div></div>`);
+  cells.push(stat('Elevation gain', fmtEle(s.gain)), stat('Elevation loss', fmtEle(s.loss)), stat('Highest point', fmtEle(s.maxEle)), stat('Lowest point', fmtEle(s.minEle)));
+  if (s.duration) cells.push(`<div class="stat"><div class="k">Total time</div><div class="v">${fmtDuration(s.duration)}</div></div>`);
+  $('#d-stats').innerHTML = cells.join('');
+
+  const gps = hasGpsElevation(t.points);
+  const src = $('#d-elev-src');
+  if (t.eleSource === 'dem') {
+    src.innerHTML = `Elevation from the terrain model${gps ? ' · <button class="linkish" data-ele="gpx">use GPS elevation from the file</button>' : ' (the file had none)'}`;
+  } else if (gps) {
+    src.innerHTML = 'Elevation from GPS in the file · <button class="linkish" data-ele="dem">use terrain model instead</button>';
+  } else {
+    src.innerHTML = 'No elevation data · <button class="linkish" data-ele="dem">get it from the terrain model</button>';
+  }
+
+  $('#d-waypoints').innerHTML = t.waypoints.length
+    ? `<h3>Waypoints</h3>${t.waypoints.map((w) => `<div>${esc(w.name || 'Waypoint')}${w.ele != null ? ` <span class="muted">· ${fmtEle(w.ele)}</span>` : ''}</div>`).join('')}`
+    : '';
+}
+
+async function setElevationSource(source, button) {
+  const t = selected;
+  if (!t) return;
+  if (source === 'dem' && !(Array.isArray(t.demEle) && t.demEle.length === t.points.length)) {
+    if (button) { button.disabled = true; button.textContent = 'fetching terrain elevation…'; }
+    try {
+      const demEle = await sampleElevations(t.points);
+      updateTrack(t, { demEle, eleSource: 'dem' }, { geometry: true });
+    } catch (e) {
+      console.error(e);
+      toast('Couldn’t get terrain elevation (offline?)', true);
+      renderDetail(t);
+    }
+    return;
+  }
+  updateTrack(t, { eleSource: source }, { geometry: true });
+}
+
+/* ── Edit form ────────────────────────────────────── */
+function openEditForm() {
+  if (!selected) return;
+  const f = $('#edit-form');
+  f.elements.title.value = selected.title;
+  f.elements.region.value = selected.region;
+  f.elements.tags.value = selected.tags.join(', ');
+  f.elements.notes.value = selected.notes;
+  f.hidden = false;
+  $('#d-notes').hidden = true;
+  f.elements.title.focus();
+}
+function closeEditForm() {
+  $('#edit-form').hidden = true;
+  $('#d-notes').hidden = false;
+}
+function submitEditForm(e) {
+  e.preventDefault();
+  if (!selected) return;
+  const f = $('#edit-form');
+  let title = f.elements.title.value.trim();
+  let region = f.elements.region.value.trim();
+  if (!region && !selected.region) { const s = splitName(title); if (s.region) ({ title, region } = s); } // "Region - Name" typed in one go
+  const tags = [...new Set(f.elements.tags.value.split(',').map((x) => x.trim()).filter(Boolean))];
+  closeEditForm();
+  updateTrack(selected, { title: title || selected.title, region, tags, notes: f.elements.notes.value.trim() });
+  toast('Saved');
+}
+
+/* ── Camera helpers ───────────────────────────────── */
+function zoomToTrack(t, duration = 1800) {
+  flyToBounds(map, t.bounds, { pitch: 52, duration, padding: mapPadding() });
+}
+
+function fitTracks(list, duration = 2200) {
+  if (!list.length) return;
+  const b = bounds(list.flatMap((t) => [t.bounds[0], t.bounds[1]]));
+  flyToBounds(map, b, { pitch: 35, bearing: 0, duration, padding: mapPadding() });
+}
+
+function mapPadding() {
+  const layersOpen = settings.layersOpen && !isMobile();
+  return { top: 70, bottom: 50, left: 70, right: layersOpen ? 270 : 70 };
+}
+
+/* ── Route colouring ──────────────────────────────── */
+function applyRouteGradient(p) {
+  if (!selected || !map.getLayer('sel-line')) return;
+  map.setPaintProperty('sel-line', 'line-gradient', routeGradient(selected, settings.routeColor, p));
+}
+
+function renderRouteLegend() {
+  const box = $('#route-legend');
+  const mode = settings.routeColor;
+  if (mode === 'elevation') {
+    if (selected?.rs?.hasEle) {
+      let lo = Infinity, hi = -Infinity;
+      for (const e of selected.rs.ele) { if (e < lo) lo = e; if (e > hi) hi = e; }
+      box.innerHTML = `<div class="legend-bar" style="background:${cssGradient(ELEVATION_RAMP)}"></div><div class="legend-ends"><span>${fmtEle(lo)}</span><span>${fmtEle(hi)}</span></div>`;
+    } else box.innerHTML = selected ? 'This hike has no elevation data' : 'Select a hike to colour its route';
+  } else if (mode === 'grade') {
+    box.innerHTML = `<div class="legend-swatches">${GRADE_CLASSES.map((c) => `<span><i style="background:${c.color}"></i>${c.label}</span>`).join('')}</div>`;
+  } else box.innerHTML = '';
+}
+
+/* ── Flythrough + profile glue ────────────────────── */
+function onProgress(d) {
+  if (!selected) return;
+  profile.setProgress(d);
+  hikerMarker.setLngLat(fly.posAt(d));
+  if (!onMap(hikerMarker)) hikerMarker.addTo(map);
+  const p = d / selected.rs.total;
+  if (Math.abs(p - lastGradientP) > 0.0015 || p === 0 || p === 1) {
+    lastGradientP = p;
+    applyRouteGradient(p > 0 ? p : null);
+  }
+  updateReadout(d);
+}
+
+function updateReadout(d) {
+  if (!selected) return;
+  $('#ro-dist').textContent = km(d);
+  if (selected.rs.hasEle) {
+    $('#ro-ele').textContent = fmtEle(profile.eleAt(d));
+    const g = profile.gradeAt(d);
+    $('#ro-grade').textContent = `${g >= 0 ? '↗' : '↘'} ${Math.abs(Math.round(g * 100))}%`;
+  } else {
+    $('#ro-ele').textContent = '';
+    $('#ro-grade').textContent = '';
+  }
+}
+
+let layersBeforeFly = null;
+function onFlyState({ playing, active }) {
+  $('#btn-play').innerHTML = playing ? ICON_PAUSE : ICON_PLAY;
+  // Collapse the layers panel for a clean view while flying; restore it afterwards.
+  const panel = $('#layers');
+  if (active && layersBeforeFly == null) {
+    layersBeforeFly = !panel.classList.contains('collapsed');
+    panel.classList.add('collapsed');
+  } else if (!active && layersBeforeFly != null) {
+    panel.classList.toggle('collapsed', !layersBeforeFly);
+    layersBeforeFly = null;
+  }
+  $('#btn-exit-fly').hidden = !active;
+  $('#fly-hint').hidden = !active;
+  $('#map-tooltip').hidden = true;
+  if (active) hoverMarker.remove();
+}
+
+function showHover(d) {
+  profile.setHover(d);
+  if (d == null || !selected) return hoverMarker.remove();
+  hoverMarker.setLngLat(fly.posAt(d));
+  if (!onMap(hoverMarker)) hoverMarker.addTo(map);
+}
+
+function nearestDistance(t, lngLat) {
+  const { lon, lat, m, step } = t.rs;
+  const c = Math.cos((lngLat.lat * Math.PI) / 180);
+  let best = Infinity, bi = 0;
+  for (let k = 0; k < m; k++) {
+    const dx = (lon[k] - lngLat.lng) * c, dy = lat[k] - lngLat.lat;
+    const q = dx * dx + dy * dy;
+    if (q < best) { best = q; bi = k; }
+  }
+  return bi * step;
+}
+
+/* ── Map interactions ─────────────────────────────── */
+function bindTrackLayer(layer, tip) {
+  map.on('mousemove', layer, (e) => {
+    if (fly.active) return;
+    const t = tracks.get(e.features[0].properties.id);
+    if (!t) return;
+    map.getCanvas().style.cursor = 'pointer';
+    setHoverFeature(t);
+    $$('.trk.hover').forEach((n) => n.classList.remove('hover'));
+    document.querySelector(`.trk[data-id="${t.id}"]`)?.classList.add('hover');
+    const status = t.status === 'completed' ? `✓ Completed${t.completedOn ? ` ${fmtDate(t.completedOn)}` : ''}` : 'Planned';
+    tip.innerHTML = `<b>${esc(t.title)}</b> <span class="muted">· ${fmtDist(t.stats.distance)} · ${esc(status)}</span>`;
+    tip.style.left = `${e.point.x}px`;
+    tip.style.top = `${e.point.y}px`;
+    tip.hidden = false;
+  });
+  map.on('mouseleave', layer, () => {
+    map.getCanvas().style.cursor = '';
+    setHoverFeature(null);
+    $$('.trk.hover').forEach((n) => n.classList.remove('hover'));
+    tip.hidden = true;
+  });
+  map.on('click', layer, (e) => {
+    if (fly.active) return;
+    const hitSel = map.queryRenderedFeatures(e.point, { layers: ['sel-hit'] }).length;
+    if (!hitSel) select(e.features[0].properties.id);
+  });
+}
+
+function bindMapEvents() {
+  const tip = $('#map-tooltip');
+  for (const layer of ['tracks-hit', 'starts']) bindTrackLayer(layer, tip);
+
+  map.on('mousemove', 'sel-hit', (e) => {
+    if (!selected || fly.active) return;
+    map.getCanvas().style.cursor = 'pointer';
+    showHover(nearestDistance(selected, e.lngLat));
+  });
+  map.on('mouseleave', 'sel-hit', () => {
+    map.getCanvas().style.cursor = '';
+    showHover(null);
+  });
+  map.on('click', 'sel-hit', (e) => {
+    if (!selected || fly.active) return;
+    fly.seek(nearestDistance(selected, e.lngLat)); // sets the flythrough start point
+  });
+}
+
+/* ── Layers panel ─────────────────────────────────── */
+function segmented(container, options, current, onPick) {
+  for (const [key, label] of options) {
+    const b = el('button', key === current ? 'active' : '', label);
+    b.addEventListener('click', () => {
+      container.querySelectorAll('button').forEach((x) => x.classList.toggle('active', x === b));
+      onPick(key);
+    });
+    container.appendChild(b);
+  }
+}
+
+function bindLayerPanel() {
+  segmented($('#basemap-seg'), Object.entries(BASEMAPS).map(([k, b]) => [k, b.label]), settings.basemap, (key) => {
+    settings.basemap = key;
+    setBasemap(map, key);
+    saveSettings();
+  });
+  segmented($('#routecolor-seg'), [['solid', 'Solid'], ['elevation', 'Elevation'], ['grade', 'Steepness']], settings.routeColor, (key) => {
+    settings.routeColor = key;
+    saveSettings();
+    applyRouteGradient(fly.d > 0 ? fly.d / fly.total : null);
+    renderRouteLegend();
+  });
+  renderRouteLegend();
+
+  const chk = (id, key, apply) => {
+    const c = $(id);
+    c.checked = !!settings[key];
+    c.addEventListener('change', () => { settings[key] = c.checked; apply(c.checked); saveSettings(); });
+  };
+  chk('#chk-terrain', 'terrain', (on) => { setTerrain(map, on, settings.exaggeration); $('#exag-row').hidden = !on; });
+  chk('#chk-hillshade', 'hillshade', (on) => setLayerVisible(map, 'hillshade', on));
+  chk('#chk-trails', 'trails', (on) => setLayerVisible(map, 'trails', on));
+  chk('#chk-all', 'showAll', () => updateMapTracks());
+  $('#exag-row').hidden = !settings.terrain;
+
+  const rng = $('#rng-exag'), out = $('#out-exag');
+  rng.value = settings.exaggeration;
+  out.textContent = `${Number(settings.exaggeration).toFixed(1)}×`;
+  rng.addEventListener('input', () => {
+    settings.exaggeration = parseFloat(rng.value);
+    out.textContent = `${settings.exaggeration.toFixed(1)}×`;
+    if (settings.terrain) setTerrain(map, true, settings.exaggeration);
+    saveSettings();
+  });
+
+  const panel = $('#layers');
+  panel.classList.toggle('collapsed', !settings.layersOpen || isMobile());
+  $('#btn-layers').addEventListener('click', () => {
+    const open = panel.classList.contains('collapsed');
+    panel.classList.toggle('collapsed', !open);
+    if (layersBeforeFly != null) layersBeforeFly = open; // toggled mid-flight: remember for restore
+    settings.layersOpen = open;
+    saveSettings();
+  });
+
+  $('#grade-legend').innerHTML = GRADE_CLASSES.map((c) => `<span><i style="background:${c.color}"></i>${c.label}</span>`).join('');
+}
+
+/* ── UI bindings ──────────────────────────────────── */
+function bindUI() {
+  $('#btn-add').addEventListener('click', () => $('#file-input').click());
+  $('#file-input').addEventListener('change', (e) => { importFiles(e.target.files); e.target.value = ''; });
+  $('#btn-restore').addEventListener('click', () => $('#restore-input').click());
+  $('#restore-input').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (f) restoreBackup(await f.text(), f.name);
+  });
+  $('#btn-backup').addEventListener('click', () => {
+    if (!tracks.size) return toast('Nothing to back up yet');
+    downloadFile(`hike3d-backup-${todayIso()}.json`, makeBackup([...tracks.values()]), 'application/json');
+    toast(`Backup of ${tracks.size} hikes downloaded`);
+  });
+  $('#btn-stats').addEventListener('click', () => { if (selected) deselect(); showView(view === 'stats' ? 'library' : 'stats'); });
+  $('#btn-stats-back').addEventListener('click', () => showView('library'));
+
+  $('#search').addEventListener('input', () => { renderList(); updateMapTracks(); });
+  $('#sel-sort').value = settings.sort;
+  $('#sel-sort').addEventListener('change', (e) => { settings.sort = e.target.value; saveSettings(); renderList(); });
+  for (const chip of $$('#status-chips .chip')) {
+    chip.addEventListener('click', () => { settings.statusFilter = chip.dataset.status; saveSettings(); renderList(); updateMapTracks(); });
+  }
+
+  $('#btn-back').addEventListener('click', () => {
+    deselect();
+    const { shown } = filteredTracks();
+    if (shown.length) fitTracks(shown, 1600);
+  });
+  $('#btn-sidebar').addEventListener('click', () => $('#app').classList.toggle('sidebar-collapsed'));
+
+  // Hike page: status, date, tags, edit, elevation source
+  for (const b of $$('#status-seg button')) b.addEventListener('click', () => selected && setStatus(selected.id, b.dataset.status));
+  $('#inp-completed').addEventListener('change', (e) => {
+    if (selected && e.target.value) updateTrack(selected, { completedOn: e.target.value });
+  });
+  $('#d-tags').addEventListener('click', (e) => {
+    const tag = e.target.closest('[data-tag]')?.dataset.tag;
+    if (!tag) return;
+    $('#search').value = tag;
+    settings.statusFilter = 'all';
+    deselect();
+    renderList();
+    updateMapTracks();
+  });
+  $('#d-elev-src').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ele]');
+    if (b) setElevationSource(b.dataset.ele, b);
+  });
+  $('#btn-edit').addEventListener('click', () => ($('#edit-form').hidden ? openEditForm() : closeEditForm()));
+  $('#btn-edit-cancel').addEventListener('click', closeEditForm);
+  $('#edit-form').addEventListener('submit', submitEditForm);
+
+  $('#btn-fly').addEventListener('click', () => {
+    if (isMobile()) $('#app').classList.add('sidebar-collapsed');
+    fly.play();
+  });
+  $('#btn-play').addEventListener('click', () => fly.toggle());
+  $('#btn-restart').addEventListener('click', () => { fly.seek(0); if (!fly.playing) fly.play(); });
+  $('#sel-speed').addEventListener('change', (e) => fly.setSpeed(parseFloat(e.target.value)));
+  $('#btn-exit-fly').addEventListener('click', () => fly.stop(true));
+  $('#btn-zoom').addEventListener('click', () => { fly.stop(false); selected && zoomToTrack(selected); });
+
+  $('#btn-download').addEventListener('click', () => {
+    if (!selected) return;
+    const name = (selected.fileName || selected.title).replace(/\.[^.]+$/, '');
+    // Keep the original file when it's GPX and elevation wasn't swapped; otherwise export what's shown.
+    const text = selected.gpx && selected.eleSource !== 'dem' ? selected.gpx : toGPX(selected);
+    downloadFile(`${name}.gpx`, text, 'application/gpx+xml');
+  });
+  $('#btn-delete').addEventListener('click', async () => {
+    if (!selected) return;
+    if (!confirm(`Delete "${selected.title}" from your library?\n\nTip: use Backup first if you might want it back.`)) return;
+    const id = selected.id;
+    deselect();
+    tracks.delete(id);
+    await store.deleteTrack(id).catch((e) => console.error(e));
+    refreshLibrary();
+    toast('Hike deleted');
+  });
+
+  // Drag & drop anywhere
+  let depth = 0;
+  const overlay = $('#drop-overlay');
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  window.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; overlay.hidden = false; });
+  window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) overlay.hidden = true; });
+  window.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    overlay.hidden = true;
+    importFiles(e.dataTransfer.files);
+  });
+
+  // Keyboard
+  window.addEventListener('keydown', (e) => {
+    if ((e.target instanceof Element && e.target.closest('input, select, textarea')) || !selected) return;
+    if (e.code === 'Space') { e.preventDefault(); fly.toggle(); }
+    else if (e.key === 'Escape' && fly.active) fly.stop(true);
+    else if (fly.active && e.key === 'ArrowRight') fly.seek(fly.d + fly.total * 0.02);
+    else if (fly.active && e.key === 'ArrowLeft') fly.seek(fly.d - fly.total * 0.02);
+  });
+}
+
+/* ── Toasts ───────────────────────────────────────── */
+function toast(msg, isError = false) {
+  const t = el('div', `toast${isError ? ' error' : ''}`);
+  t.textContent = msg;
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.remove(), isError ? 6000 : 3200);
+}
+
+/* ── Boot ─────────────────────────────────────────── */
+async function init() {
+  bindUI();
+  bindLayerPanel();
+  onFlyState({ playing: false, active: false });
+  const [records] = await Promise.all([store.getAllTracks().catch(() => []), mapLoaded]);
+  bindMapEvents();
+  for (const rec of records) {
+    try { const t = buildTrack(rec); tracks.set(t.id, t); } catch (e) { console.warn('Skipping broken record', rec?.name, e); }
+  }
+  refreshLibrary();
+  const { shown } = filteredTracks();
+  if (shown.length) fitTracks(shown, 3000);
+  if (!(await store.isPersistent())) toast('Browser storage unavailable — hikes will not be saved between visits', true);
+
+  // Dev/test hook: window.hike3d.importUrls(['GPX/a.gpx', ...])
+  window.hike3d = {
+    map, fly, tracks, select, setStatus, importFiles, restoreBackup, get selected() { return selected; },
+    async importUrls(urls) {
+      const files = await Promise.all(urls.map(async (u) => new File([await (await fetch(u)).text()], decodeURIComponent(u.split('/').pop()))));
+      await importFiles(files);
+    },
+  };
+}
+
+init();

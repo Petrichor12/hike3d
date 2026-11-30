@@ -1,0 +1,19 @@
+# Personal hike files: your data, not app code (the app keeps its library in the browser).
+# Remove this line if you want your GPX files versioned too.
+GPX/
+
+# Library backups downloaded from the app
+hike3d-backup-*.json
+
+# Local/temporary
+.tmp/
+.claude/settings.local.json
+__pycache__/
+*.pyc
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
