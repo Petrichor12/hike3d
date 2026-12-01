@@ -4,7 +4,7 @@ import { toGPX } from './gpx.js';
 import { parseTrackFile, detectFormat } from './formats.js';
 import { resample, bounds, difficulty, fmtDist, fmtEle, fmtDuration } from './geo.js';
 import {
-  OSM_TRAIL_LAYERS, createMap, BASEMAPS, setBasemap, setLayerVisible, setTerrain, setTracksData, setSelectedData,
+  OSM_TRAIL_LAYERS, ViewToggleControl, createMap, BASEMAPS, setBasemap, setLayerVisible, setTerrain, setTracksData, setSelectedData,
   routeGradient, flyToBounds,
 } from './map.js';
 import {
@@ -21,6 +21,7 @@ import { drawVideoOverlay } from './video-overlay.js';
 import { initTools } from './tools.js';
 import { pathAt, traceTrail } from './osmtrails.js';
 import { buildShareLink, parseSharePayload, readHash, appBase } from './share.js';
+import { SyncEngine, SupabaseRemote, syncConfigured } from './sync.js';
 import * as store from './store.js';
 
 const $ = (s) => document.querySelector(s);
@@ -57,6 +58,8 @@ let lastGradientP = -1;
 
 const map = createMap('map', settings);
 const mapLoaded = new Promise((r) => map.once('load', r));
+// 2D / 3D toggle (leaves the flythrough first, since that locks the camera)
+map.addControl(new ViewToggleControl({ onBefore: () => { if (fly.active) fly.stop(false); } }), 'bottom-right');
 new ResizeObserver(() => map.resize()).observe($('#map'));
 // Terrain goes blank if devicePixelRatio changes (e.g. window dragged to another monitor) — re-apply it.
 (function watchDpr() {
@@ -583,7 +586,7 @@ const storedPhoto = (p) => {
 };
 
 async function updatePhoto(p, changes, relocate = false) {
-  Object.assign(p, changes);
+  Object.assign(p, changes, { updatedAt: Date.now() });
   await store.putPhoto(storedPhoto(p)).catch((e) => console.error(e));
   if (relocate && selected) {
     const loc = locateOnTrack(selected.rs, p);
@@ -994,6 +997,80 @@ function renderEmbedChip() {
   chip.hidden = false;
 }
 
+/* ── Sync across devices ──────────────────────────── */
+let sync = null;
+let syncRemote = null;
+let syncState = { state: syncConfigured() ? 'signed-out' : 'off' };
+
+async function initSync() {
+  renderSync(syncState);
+  if (!syncConfigured() || embedMode) return;
+  try {
+    syncRemote = await new SupabaseRemote().init();
+    sync = new SyncEngine({ local: store, remote: syncRemote, onState: renderSync, onRemoteChange: reloadFromStore });
+    syncRemote.onAuth((user) => sync.handleUser(user));
+    await sync.handleUser(syncRemote.user);
+    window.addEventListener('online', () => sync.schedule(500));
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync.schedule(1500); });
+    setInterval(() => { if (document.visibilityState === 'visible') sync.schedule(0); }, 5 * 60e3);
+  } catch (e) {
+    console.error('Sync unavailable', e);
+    renderSync({ state: 'error', error: 'Could not reach the sync service (offline?)' });
+  }
+}
+
+const ago = (ms) => {
+  if (!ms) return 'never';
+  const s = Math.round((Date.now() - ms) / 1000);
+  return s < 10 ? 'just now' : s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+};
+
+function renderSync(st) {
+  syncState = { ...syncState, ...st };
+  const { state, user, lastSync, error } = syncState;
+  $('#sync-dot').className = `sync-dot ${state}`;
+  $('#btn-sync').title = state === 'off' ? 'Sync your hikes across devices (not set up yet)'
+    : state === 'idle' ? `Synced ${ago(lastSync)}` : state === 'syncing' ? 'Syncing…' : state === 'error' ? `Sync problem: ${error || ''}` : state === 'offline' ? 'Offline — will sync when back online' : 'Sign in to sync across devices';
+  if (!$('#sync-dialog').open) return;
+  $('#sync-setup').hidden = state !== 'off';
+  $('#sync-signin').hidden = state === 'off' || !!user;
+  $('#sync-account').hidden = !user;
+  if (user) {
+    $('#sync-user').textContent = user.email || 'your account';
+    $('#sync-status').textContent = state === 'syncing' ? 'Syncing…' : state === 'error' ? `Last sync failed: ${error}` : state === 'offline' ? 'Offline — changes will sync when you’re back online' : `Last synced ${ago(lastSync)}`;
+  }
+}
+
+/** Pulled changes arrived: rebuild the in-memory library from storage and refresh what's on screen. */
+async function reloadFromStore() {
+  const records = await store.getAllTracks();
+  const ids = new Set(records.map((r) => r.id));
+  let selectedChanged = false;
+  for (const rec of records) {
+    const prev = tracks.get(rec.id);
+    if (prev && (prev.updatedAt || 0) === (rec.updatedAt || 0)) continue;
+    const t = buildTrack(rec, prev);
+    tracks.set(t.id, t);
+    if (selected?.id === t.id) selectedChanged = true;
+  }
+  for (const [id, t] of [...tracks]) {
+    if (t.ephemeral || ids.has(id)) continue;
+    if (selected?.id === id) deselect();
+    tracks.delete(id);
+  }
+  refreshLibrary();
+  if (selected && !selected.ephemeral) {
+    if (selectedChanged && !fly.active) select(selected.id, { zoom: false });
+    else loadPhotos(selected);
+  }
+}
+
+function openSyncDialog() {
+  $('#sync-dialog').showModal();
+  $('#sync-code-row').hidden = true;
+  renderSync({});
+}
+
 /* ── Camera helpers ───────────────────────────────── */
 function zoomToTrack(t, duration = 1800) {
   flyToBounds(map, t.bounds, { pitch: 52, duration, padding: mapPadding() });
@@ -1278,6 +1355,37 @@ function bindUI() {
     if (b) setElevationSource(b.dataset.ele, b);
   });
   $('#btn-save-preview').addEventListener('click', savePreview);
+  $('#btn-sync').addEventListener('click', openSyncDialog);
+  $('#btn-sync-send').addEventListener('click', async () => {
+    const email = $('#sync-email').value.trim();
+    if (!/^\S+@\S+\.\S+$/.test(email)) return toast('Enter your email address', true);
+    const btn = $('#btn-sync-send');
+    btn.disabled = true;
+    try {
+      await syncRemote.signIn(email, appBase());
+      $('#sync-code-row').hidden = false;
+      $('#sync-code').focus();
+      toast('Sign-in email sent');
+    } catch (e) {
+      toast(`Couldn\u2019t send the email: ${e.message}`, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('#btn-sync-verify').addEventListener('click', async () => {
+    try {
+      await syncRemote.verifyCode($('#sync-email').value.trim(), $('#sync-code').value.trim());
+      toast('Signed in \u2014 syncing your hikes');
+    } catch (e) {
+      toast(`That code didn\u2019t work: ${e.message}`, true);
+    }
+  });
+  $('#btn-sync-now').addEventListener('click', () => sync?.syncNow());
+  $('#btn-sync-out').addEventListener('click', async () => {
+    await syncRemote?.signOut();
+    toast('Signed out \u2014 your hikes stay on this device');
+    renderSync({ state: 'signed-out', user: null });
+  });
   $('#btn-share').addEventListener('click', openShare);
   $('#share-fly').addEventListener('change', refreshShareLink);
   $('#btn-share-copy').addEventListener('click', () => copyText($('#share-url').value, 'Link copied'));
@@ -1382,6 +1490,7 @@ async function init() {
     if (shown.length && !embedMode) fitTracks(shown, 3000);
   }
   window.addEventListener('hashchange', () => { if (!ignoreHashChange) openFromLink(); });
+  initSync();
   if (!embedMode && !(await store.isPersistent())) toast('Browser storage unavailable — hikes will not be saved between visits', true);
 
   // Installable app + offline support
@@ -1402,7 +1511,7 @@ async function init() {
   window.hike3d = {
     map, fly, tracks, select, setStatus, importFiles, restoreBackup, addPhotos, startRecording, finishRecording,
     get selected() { return selected; }, get photos() { return selPhotos; }, get recorder() { return recorder; }, get tools() { return tools; },
-    buildShareLink, openFromLink,
+    buildShareLink, openFromLink, get sync() { return sync; },
     async importUrls(urls) {
       const files = await Promise.all(urls.map(async (u) => new File([await (await fetch(u)).text()], decodeURIComponent(u.split('/').pop()))));
       await importFiles(files);

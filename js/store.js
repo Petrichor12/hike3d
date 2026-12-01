@@ -1,4 +1,5 @@
 // Tiny IndexedDB wrapper for the hike library and hike photos. Falls back to memory if IndexedDB is unavailable.
+// Every write can notify listeners (used by sync); writes coming *from* sync pass { silent: true }.
 
 const DB_NAME = 'hike3d';
 const DB_VERSION = 2; // v2 adds the photos store
@@ -7,6 +8,14 @@ const PHOTOS = 'photos';
 
 let dbPromise = null;
 let memory = null; // { tracks: Map, photos: Map } fallback
+const listeners = new Set();
+
+/** Subscribe to local changes: fn({ kind: 'track' | 'photo', op: 'put' | 'delete', id }). */
+export function onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
+function emit(e, opts) {
+  if (opts?.silent) return;
+  for (const fn of listeners) { try { fn(e); } catch (err) { console.error(err); } }
+}
 
 function openDB() {
   if (dbPromise) return dbPromise;
@@ -53,17 +62,19 @@ export async function getAllTracks() {
   return tx(db, TRACKS, 'readonly', (s) => s.getAll());
 }
 
-export async function putTrack(rec) {
+export async function putTrack(rec, opts) {
   const db = await openDB();
-  if (!db) return void memory[TRACKS].set(rec.id, rec);
-  return tx(db, TRACKS, 'readwrite', (s) => s.put(rec));
+  if (!db) memory[TRACKS].set(rec.id, rec);
+  else await tx(db, TRACKS, 'readwrite', (s) => s.put(rec));
+  emit({ kind: 'track', op: 'put', id: rec.id }, opts);
 }
 
-export async function deleteTrack(id) {
+export async function deleteTrack(id, opts) {
   const db = await openDB();
-  if (!db) return void memory[TRACKS].delete(id);
-  await deletePhotosForTrack(id);
-  return tx(db, TRACKS, 'readwrite', (s) => s.delete(id));
+  await deletePhotosForTrack(id, opts);
+  if (!db) memory[TRACKS].delete(id);
+  else await tx(db, TRACKS, 'readwrite', (s) => s.delete(id));
+  emit({ kind: 'track', op: 'delete', id }, opts);
 }
 
 /* ── Photos ({ id, trackId, image: Blob, thumb: Blob, lat, lon, time, caption, placed }) ── */
@@ -79,25 +90,21 @@ export async function getAllPhotos() {
   return tx(db, PHOTOS, 'readonly', (s) => s.getAll());
 }
 
-export async function putPhoto(photo) {
+export async function putPhoto(photo, opts) {
   const db = await openDB();
-  if (!db) return void memory[PHOTOS].set(photo.id, photo);
-  return tx(db, PHOTOS, 'readwrite', (s) => s.put(photo));
+  if (!db) memory[PHOTOS].set(photo.id, photo);
+  else await tx(db, PHOTOS, 'readwrite', (s) => s.put(photo));
+  emit({ kind: 'photo', op: 'put', id: photo.id }, opts);
 }
 
-export async function deletePhoto(id) {
+export async function deletePhoto(id, opts) {
   const db = await openDB();
-  if (!db) return void memory[PHOTOS].delete(id);
-  return tx(db, PHOTOS, 'readwrite', (s) => s.delete(id));
+  if (!db) memory[PHOTOS].delete(id);
+  else await tx(db, PHOTOS, 'readwrite', (s) => s.delete(id));
+  emit({ kind: 'photo', op: 'delete', id }, opts);
 }
 
-export async function deletePhotosForTrack(trackId) {
-  const db = await openDB();
-  if (!db) {
-    for (const [id, p] of memory[PHOTOS]) if (p.trackId === trackId) memory[PHOTOS].delete(id);
-    return;
-  }
+export async function deletePhotosForTrack(trackId, opts) {
   const ids = (await getPhotos(trackId)).map((p) => p.id);
-  if (!ids.length) return;
-  await tx(db, PHOTOS, 'readwrite', (s) => { let r; for (const id of ids) r = s.delete(id); return r; });
+  for (const id of ids) await deletePhoto(id, opts);
 }

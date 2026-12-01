@@ -47,6 +47,7 @@ That serves the folder at http://localhost:8765 with caching off, so edits show 
   - 3D terrain and exaggeration, hillshade, marked hiking trails.
   - Show all my hikes.
   - **Selected route colour**: Solid / Elevation / Steepness, with a legend.
+- **2D / 3D button** (above the zoom buttons): one click flattens the map to a north-up 2D view; click again to tilt back to 3D.
 - **Elevation profile:** coloured by steepness class (legend top right). Hover to see the point on the map; click or drag to scrub.
 - **Flythrough:** press **Fly through in 3D** or ▶.
   - **Camera** (bar under the map): Follow, Drone (high and wide), First person (low, looking ahead) or Orbit (circles the hiker). You can switch mid-flight.
@@ -121,6 +122,44 @@ Options you can append with `&`:
 
 **Limits:** chat apps show a generic Hike3D preview card for these links (title, description, icon). A per-hike preview image would need a server. Links made on `localhost` only work on your computer; publish the app first.
 
+## Sync across devices
+
+Sign in with your email and your hikes, notes, tags, completed dates and photos stay the same on every device (computer, phone, installed app). It's optional: without it, everything stays in the browser as before.
+
+It runs on a free [Supabase](https://supabase.com) project that you own. Setup takes about 5 minutes:
+
+1. **Create the project:** sign up at supabase.com (free plan), then **New project**. Name it e.g. `hike3d` and pick a region near you. Supabase can generate the database password for you, since the app never needs it.
+2. **Create the tables:** **SQL Editor** → **New query** → paste the contents of [`supabase/schema.sql`](supabase/schema.sql) → **Run**.
+   - This creates the hikes and photos tables and a private photo bucket.
+   - It also adds Row Level Security rules, so each account can only ever read and write its own data.
+3. **Allow sign-in links back to the app:** **Authentication → URL Configuration**:
+   - *Site URL*: `https://petrichor12.github.io/hike3d/`
+   - *Redirect URLs*: add `https://petrichor12.github.io/hike3d/` and `http://localhost:8765/`
+4. **Sign-in codes (recommended):** **Authentication → Email Templates → Magic Link**. Add a line such as `Or enter this code in Hike3D: {{ .Token }}`.
+   - That lets you sign in on a phone, or in the installed app, by typing the code.
+   - Otherwise the link has to be opened in the same browser that asked for it.
+5. **Connect the app:** **Project Settings → API**. Copy the *Project URL* and the *anon public* key into [`config.js`](config.js), then commit and push.
+   - Both values are meant to be public: the security rules from step 2 protect the data.
+
+Then press **Sync** (sidebar footer), enter your email, and click the link or type the code.
+
+**What syncs**
+- Your saved hikes, with route, name, region, status and date, notes and tags.
+- Photos: the files go to the private bucket, one folder per account.
+- Deletions.
+
+**What doesn't**
+- Previews and shared links, until you save them.
+- The original imported file text. Other devices export GPX from the route instead.
+
+**How**
+- Changes sync a few seconds after you make them, when the app regains focus, when you come back online, and every 5 minutes.
+- If the same hike was edited on two devices, the latest edit wins.
+
+**Limits**
+- Supabase's built-in email sender only sends a few sign-in emails per hour, which is plenty for personal use; a custom SMTP sender lifts that.
+- From mainland China, Supabase (like GitHub Pages and several map servers) may be slow or blocked without a VPN. Hikes still work offline and sync once a connection works.
+
 ## Publishing (GitHub Pages)
 
 The repo is ready for GitHub Pages as-is: it's a static site with `.nojekyll`, and `GPX/` is git-ignored so your personal files aren't published. With the GitHub CLI signed in:
@@ -133,7 +172,7 @@ gh repo create hike3d --public --source . --remote origin --push
 gh api -X POST repos/{owner}/hike3d/pages -f "source[branch]=master" -f "source[path]=/"
 ```
 
-The site appears at `https://<your-username>.github.io/hike3d/` after a minute or two. GitHub Pages needs a **public** repo on a free account. After that, every `git push` updates the site. Bump `SHELL_CACHE` in `sw.js` so installed copies refresh.
+It's live at **https://petrichor12.github.io/hike3d/** (repo: [Petrichor12/hike3d](https://github.com/Petrichor12/hike3d)). GitHub Pages needs a **public** repo on a free account. After that, every `git push` updates the site. Bump `SHELL_CACHE` in `sw.js` so installed copies refresh.
 
 ## Deploying elsewhere
 
@@ -164,6 +203,8 @@ Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify D
 | `js/search.js` | Place search box (Photon geocoder) |
 | `js/planner.js` | Route planner (BRouter snapping, straight segments, draggable points) |
 | `js/osmtrails.js` | Traces OpenStreetMap paths from the vector tiles into whole trails; named paths in view |
+| `js/sync.js` | Sync engine (push/pull, tombstones, last-edit-wins, photo files) and the Supabase connection |
+| `config.js`, `supabase/schema.sql` | Sync settings (public) and the database setup script |
 | `js/share.js` | Share links (route packed into the URL), link parsing |
 | `js/trails.js` | Waymarked Trails API: routes in view, details, stitching ways into one line |
 | `js/gps.js` | GPS hike recorder with crash-safe autosave and screen wake lock |

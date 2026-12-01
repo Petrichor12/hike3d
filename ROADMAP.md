@@ -61,18 +61,18 @@
 - Tap a path → traced into a whole trail (named: by name across tiles; unnamed: to the next junction; pans to load more when it runs off the map) → full hike page with stats, profile and 3D flythrough, "Save to my library"
 - "Find trails" lists waymarked routes and named paths in view; both open as hike pages
 
-## Stage 5: hosting, accounts & sharing (in progress)
+## ✅ Stage 5: hosting, accounts & sharing
 
-Done:
+- **Live** on GitHub Pages: https://petrichor12.github.io/hike3d/ (pushes to `master` update it)
 - **Share links** that carry the hike itself (`#hike=…`), no server or account; copy / native share; optional auto-flythrough
-- **Link formats:** `#gpx=<url>` for any hosted GPX/KML/TCX/GeoJSON, `#id=` for your own library (address bar follows the open hike), options `fly`, `cam`, `map`
-- **Embed mode** (`&embed=1`) with copy-paste `<iframe>` code
-- Generic link-preview card (Open Graph) for chats
-- Ready for GitHub Pages (`.nojekyll`, personal GPX folder git-ignored); commands in the README
+- **Link formats:** `#gpx=<url>`, `#id=` (own library; address bar follows the open hike), options `fly`, `cam`, `map`
+- **Embed mode** (`&embed=1`) with copy-paste `<iframe>` code; generic link-preview card for chats
+- **Sync across devices** (optional, Supabase): email sign-in (link or code), hikes + photos + deletions, last-edit-wins, per-account isolation by Row Level Security. Needs the 5-minute setup in the README.
+- 2D/3D view toggle button
 
-Still to do:
-- Publish the site (needs your go-ahead: it creates a public GitHub repository)
-- **Accounts & sync across devices:** needs a backend, e.g. Supabase (free tier) with sign-in by email link. Hikes would sync to your account, and share links could become short (`/h/abc123`) with per-hike preview images.
+### Possible next steps
+- Short share links (`/h/abc123`) with per-hike preview images, served from the sync backend
+- Public profile / collection page of selected hikes
 - Keyed tile provider (MapTiler/Stadia) if the site gets real traffic
 
 ## Notes / known issues

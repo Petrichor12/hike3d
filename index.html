@@ -210,6 +210,9 @@
         <button id="btn-restore" class="btn btn-ghost btn-sm" title="Restore hikes from a backup file">
           <svg viewBox="0 0 24 24"><path d="M12 16V5m0 0-4 4m4-4 4 4M5 20h14" /></svg> Restore
         </button>
+        <button id="btn-sync" class="btn btn-ghost btn-sm sync-btn" title="Sync your hikes across devices">
+          <svg viewBox="0 0 24 24"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 8.5a4 4 0 0 1-.5 9.5H7z" /></svg> Sync<span class="sync-dot" id="sync-dot"></span>
+        </button>
       </footer>
     </aside>
 
@@ -372,6 +375,43 @@
       <textarea id="share-embed" readonly rows="3"></textarea>
       <div class="share-row end"><button type="button" class="btn btn-ghost btn-sm" id="btn-embed-copy">Copy embed code</button></div>
       <p class="hint-text small">Shared: name, region, description, route and elevation, waypoints. Not shared: timestamps, your notes and tags, photos, completed status.</p>
+    </form>
+  </dialog>
+
+  <dialog id="sync-dialog" class="share-dialog">
+    <form method="dialog" class="share-inner" id="sync-form">
+      <div class="share-head">
+        <h2>Sync across devices</h2>
+        <button class="btn btn-ghost btn-icon" value="close" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      </div>
+      <div id="sync-setup" hidden>
+        <p class="hint-text">Sync isn't switched on for this copy of Hike3D yet. It needs a free Supabase project (about 5 minutes to set up) — see <b>Sync across devices</b> in the README.</p>
+        <p class="hint-text small">Until then, move hikes between devices with <b>Backup</b> and <b>Restore</b>.</p>
+      </div>
+      <div id="sync-signin" hidden>
+        <p class="hint-text">Sign in with your email to keep your hikes, notes and photos the same on every device. No password: you get a sign-in email.</p>
+        <label class="share-label" for="sync-email">Email</label>
+        <div class="share-row">
+          <input id="sync-email" type="email" autocomplete="email" placeholder="you@example.com" />
+          <button type="button" id="btn-sync-send" class="btn btn-primary btn-sm">Send sign-in email</button>
+        </div>
+        <div id="sync-code-row" hidden>
+          <p class="hint-text">Check your inbox. Open the link <b>on this device</b> — or type the code from the email here:</p>
+          <div class="share-row">
+            <input id="sync-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="123456" />
+            <button type="button" id="btn-sync-verify" class="btn btn-primary btn-sm">Sign in</button>
+          </div>
+        </div>
+      </div>
+      <div id="sync-account" hidden>
+        <p class="sync-user">Signed in as <b id="sync-user"></b></p>
+        <p class="hint-text" id="sync-status"></p>
+        <div class="share-row end">
+          <button type="button" id="btn-sync-out" class="btn btn-ghost btn-sm">Sign out</button>
+          <button type="button" id="btn-sync-now" class="btn btn-primary btn-sm">Sync now</button>
+        </div>
+        <p class="hint-text small">Synced: your hikes (route, name, status, dates, notes, tags) and photos. Previews and shared links aren't synced until you save them. If the same hike is edited on two devices, the most recent edit wins.</p>
+      </div>
     </form>
   </dialog>
 

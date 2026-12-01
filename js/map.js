@@ -270,6 +270,41 @@ function addTrackLayers(map) {
   map.addLayer({ id: 'sel-hit', type: 'line', source: 'sel', paint: { 'line-width': 22, 'line-opacity': 0 } });
 }
 
+/** One-click switch between a flat, north-up 2D view and a tilted 3D view. */
+export class ViewToggleControl {
+  constructor({ onBefore } = {}) { this.onBefore = onBefore; }
+
+  onAdd(map) {
+    this.map = map;
+    this.el = document.createElement('div');
+    this.el.className = 'maplibregl-ctrl maplibregl-ctrl-group view-toggle';
+    this.btn = document.createElement('button');
+    this.btn.type = 'button';
+    this.el.appendChild(this.btn);
+    this.btn.addEventListener('click', () => {
+      this.onBefore?.();
+      const flat = map.getPitch() < 5;
+      map.easeTo(flat ? { pitch: 55, duration: 900 } : { pitch: 0, bearing: 0, duration: 900 });
+    });
+    this._update = () => {
+      const flat = map.getPitch() < 5;
+      this.btn.textContent = flat ? '3D' : '2D';
+      this.btn.title = flat ? 'Tilt to a 3D view' : 'Back to a flat 2D view, north up';
+      this.btn.setAttribute('aria-label', this.btn.title);
+    };
+    map.on('pitchend', this._update);
+    map.on('moveend', this._update);
+    this._update();
+    return this.el;
+  }
+
+  onRemove() {
+    this.map.off('pitchend', this._update);
+    this.map.off('moveend', this._update);
+    this.el.remove();
+  }
+}
+
 /* ── Layer helpers ───────────────────────────────── */
 
 export function setBasemap(map, key) {
