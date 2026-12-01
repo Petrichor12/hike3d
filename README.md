@@ -1,6 +1,13 @@
 # Hike3D
 
-A browser-based hiking map: import your GPX (or KML/TCX/GeoJSON) tracks, keep track of which hikes you've completed, find marked trails, plan new routes, record hikes with GPS, see everything on 3D terrain, and fly through a route in 3D. It installs as an app and keeps working offline for areas you've viewed.
+A browser-based hiking map in the spirit of Komoot, AllTrails and maps.me:
+
+- Browse every mapped footpath and trail and tap one to open it.
+- Keep a library of your hikes, completed or planned.
+- Plan routes, record hikes with GPS, and fly through any route in 3D on real terrain.
+- Share a hike with a link, or embed it on another website.
+
+It installs as an app and keeps working offline for areas you've viewed.
 
 It's a plain static site (HTML + JavaScript modules, no build step), so the same folder you run locally can be uploaded to any static web host.
 
@@ -58,6 +65,11 @@ That serves the folder at http://localhost:8765 with caching off, so edits show 
   - Formats: 16:9, 9:16 (phone) or the window shape, rendered at up to 1920 px. Use 1× speed or slower so map tiles have time to load sharply.
   - **Stop & save** keeps what's recorded so far; **Discard** throws it away.
 
+- **Browse trails like a trail app:**
+  - With *Hiking paths & peaks* on (the default), every footpath, track and set of steps mapped in OpenStreetMap is drawn as a bold dashed line from zoom 12, with trail names and peak labels.
+  - **Tap any path** to trace it into a whole trail. Named trails follow their name; unnamed paths run to the next junction.
+  - The trail opens as a full hike page: distance, climb, estimated time, difficulty, elevation profile and 3D flythrough. **Save to my library** keeps it.
+  - The *Find trails* tool lists waymarked routes and named paths in view.
 - **Find places** (search box at the top of the map): type a peak, village, park or trail name, or coordinates like `25.13, 98.46`.
 - **Map tools** (buttons on the left of the map):
   - **Plan a route:**
@@ -81,7 +93,49 @@ That serves the folder at http://localhost:8765 with caching off, so edits show 
   - Search, routing and trail lookup need a connection.
   - Once installed on a desktop, the app can open `.gpx` / `.kml` files directly.
 
-## Deploying
+## Links to a hike
+
+Every hike page has **Share**. The link carries the hike itself (name, region, description, route, elevation, waypoints), compressed into the part of the URL after `#`. So:
+
+- It works on any static host, with no account or server. Nothing is uploaded, because browsers never send the `#…` part to the web server.
+- Whoever opens it sees the hike page, can fly through it and can **Save to my library**.
+- Not included: timestamps, your notes and tags, photos, completed status.
+- Long recordings are simplified just enough (typically ±1.5 m) to keep links under 4,000 characters. A 3,800-point recording became a 1,460-character link.
+
+Link formats (all on the app's address, e.g. `https://you.github.io/hike3d/`):
+
+| Link | Opens |
+| --- | --- |
+| `#hike=…` | a shared hike (made by the Share button) |
+| `#gpx=https://example.com/route.gpx` | any GPX/KML/TCX/GeoJSON file on the web (the host must allow cross-site downloads, CORS) |
+| `#gpx=public-hikes/route.gpx` | a file you publish next to the app, e.g. in a `public-hikes/` folder |
+| `#id=…` | a hike in *this browser's* library (the address bar shows it while a hike is open, so bookmarks work) |
+
+Options you can append with `&`:
+- `fly=1` starts the 3D flythrough.
+- `cam=drone|first|orbit` picks the camera.
+- `map=topo|satellite|streets` picks the basemap.
+- `embed=1` is the embed view.
+
+**Embedding on a website:** Share → *Copy embed code* gives an `<iframe>`. The embed shows only that hike: map, profile, play button and an *Open in Hike3D* link, without the library or tools.
+
+**Limits:** chat apps show a generic Hike3D preview card for these links (title, description, icon). A per-hike preview image would need a server. Links made on `localhost` only work on your computer; publish the app first.
+
+## Publishing (GitHub Pages)
+
+The repo is ready for GitHub Pages as-is: it's a static site with `.nojekyll`, and `GPX/` is git-ignored so your personal files aren't published. With the GitHub CLI signed in:
+
+```powershell
+gh repo create hike3d --public --source . --remote origin --push
+```
+
+```powershell
+gh api -X POST repos/{owner}/hike3d/pages -f "source[branch]=master" -f "source[path]=/"
+```
+
+The site appears at `https://<your-username>.github.io/hike3d/` after a minute or two. GitHub Pages needs a **public** repo on a free account. After that, every `git push` updates the site. Bump `SHELL_CACHE` in `sw.js` so installed copies refresh.
+
+## Deploying elsewhere
 
 Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify Drop, Cloudflare Pages, GitHub Pages and so on. No server code is needed. Hosting must be **https** for GPS, installing and offline mode to work (all of those hosts are). When you change app files, bump `SHELL_CACHE` in `sw.js` so installed copies drop their old cache. Before real public traffic, see the tile-usage notes in [ROADMAP.md](ROADMAP.md).
 
@@ -109,6 +163,8 @@ Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify D
 | `js/tools.js` | Map tools wiring: place search, planner, trails, GPS recording |
 | `js/search.js` | Place search box (Photon geocoder) |
 | `js/planner.js` | Route planner (BRouter snapping, straight segments, draggable points) |
+| `js/osmtrails.js` | Traces OpenStreetMap paths from the vector tiles into whole trails; named paths in view |
+| `js/share.js` | Share links (route packed into the URL), link parsing |
 | `js/trails.js` | Waymarked Trails API: routes in view, details, stitching ways into one line |
 | `js/gps.js` | GPS hike recorder with crash-safe autosave and screen wake lock |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installable app + offline cache |
@@ -119,7 +175,8 @@ Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify D
 - Map engine: [MapLibre GL JS](https://maplibre.org) 5.24.0 (from the unpkg CDN)
 - Terrain: [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (Terrarium encoding, free, no key)
 - Basemaps: OpenTopoMap, Esri World Imagery, OpenStreetMap
-- Trail overlay and trail data: [Waymarked Trails](https://hiking.waymarkedtrails.org) (OpenStreetMap)
+- Paths, trail names and peaks: [OpenFreeMap](https://openfreemap.org) vector tiles (OpenStreetMap)
+- Waymarked routes overlay and route data: [Waymarked Trails](https://hiking.waymarkedtrails.org) (OpenStreetMap)
 - Place search: [Photon](https://photon.komoot.io) by Komoot (OpenStreetMap)
 - Routing: [BRouter](https://brouter.de) (OpenStreetMap)
 

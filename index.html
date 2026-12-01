@@ -9,6 +9,12 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
   <meta name="theme-color" content="#151c19" />
   <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="description" content="Hikes on 3D terrain: trails, route planning, GPS recording and 3D flythroughs." />
+  <meta property="og:title" content="Hike3D" />
+  <meta property="og:description" content="A hike on 3D terrain — open the link to see the route, elevation profile and a 3D flythrough." />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="icons/icon-512.png" />
+  <meta name="twitter:card" content="summary" />
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css" />
   <link rel="stylesheet" href="css/style.css" />
   <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
@@ -122,6 +128,10 @@
           <div class="badges" id="d-badges"></div>
         </div>
 
+        <div class="preview-box" id="d-preview" hidden>
+          <div><b id="d-preview-title">Not in your library</b><span id="d-preview-sub"></span></div>
+          <button id="btn-save-preview" class="btn btn-primary btn-sm">Save to my library</button>
+        </div>
         <div class="status-box" id="status-box">
           <div class="status-toggle" id="status-seg" role="radiogroup" aria-label="Hike status">
             <button data-status="planned" role="radio">
@@ -138,6 +148,7 @@
         </div>
 
         <p id="d-desc" class="trk-desc"></p>
+        <div id="d-links" class="trk-links"></div>
         <div id="d-tags" class="tags"></div>
         <div id="d-notes" class="notes"></div>
 
@@ -159,6 +170,9 @@
           <svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z" class="fill" /></svg> Fly through in 3D
         </button>
         <div class="actions">
+          <button id="btn-share" class="btn btn-ghost btn-sm" title="Share a link to this hike">
+            <svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5" /><circle cx="6" cy="12" r="2.5" /><circle cx="18" cy="19" r="2.5" /><path d="m8.2 10.8 7.6-4.5M8.2 13.2l7.6 4.5" /></svg> Share
+          </button>
           <button id="btn-edit" class="btn btn-ghost btn-sm" title="Edit name, region, tags and notes">
             <svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z" /></svg> Edit
           </button>
@@ -241,7 +255,8 @@
             <output id="out-exag"></output>
           </label>
           <label class="row"><input type="checkbox" id="chk-hillshade" /> Hillshade</label>
-          <label class="row"><input type="checkbox" id="chk-trails" /> Marked hiking trails</label>
+          <label class="row"><input type="checkbox" id="chk-osm" /> Hiking paths &amp; peaks</label>
+          <label class="row"><input type="checkbox" id="chk-trails" /> Waymarked routes overlay</label>
           <label class="row"><input type="checkbox" id="chk-all" /> Show all my hikes</label>
           <div class="row-label">Selected route colour</div>
           <div class="seg" id="routecolor-seg"></div>
@@ -332,6 +347,33 @@
       </div>
     </main>
   </div>
+
+  <a id="embed-chip" class="embed-chip" hidden target="_blank" rel="noopener">
+    <span class="logo-dot"></span><b id="embed-title"></b><span id="embed-sub"></span><span class="open">Open in Hike3D ↗</span>
+  </a>
+
+  <dialog id="share-dialog" class="share-dialog">
+    <form method="dialog" class="share-inner">
+      <div class="share-head">
+        <h2>Share this hike</h2>
+        <button class="btn btn-ghost btn-icon" value="close" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      </div>
+      <p class="hint-text" id="share-intro">Anyone with this link sees the route, stats, elevation profile and 3D flythrough, and can save it to their own library. The route is packed into the link itself — nothing is uploaded and no account is needed.</p>
+      <div class="share-warn" id="share-local" hidden>This link points to <b>localhost</b>, so it only works on this computer. Once the app is published (e.g. on GitHub Pages), links will work for anyone.</div>
+      <label class="share-label">Link</label>
+      <div class="share-row">
+        <input id="share-url" readonly />
+        <button type="button" class="btn btn-primary btn-sm" id="btn-share-copy">Copy</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-share-native" hidden>Share…</button>
+      </div>
+      <div class="share-meta" id="share-meta"></div>
+      <label class="row"><input type="checkbox" id="share-fly" /> Start the 3D flythrough when the link is opened</label>
+      <label class="share-label">Embed on a website</label>
+      <textarea id="share-embed" readonly rows="3"></textarea>
+      <div class="share-row end"><button type="button" class="btn btn-ghost btn-sm" id="btn-embed-copy">Copy embed code</button></div>
+      <p class="hint-text small">Shared: name, region, description, route and elevation, waypoints. Not shared: timestamps, your notes and tags, photos, completed status.</p>
+    </form>
+  </dialog>
 
   <div id="drop-overlay" hidden>
     <div class="drop-card">

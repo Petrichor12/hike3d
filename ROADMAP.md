@@ -51,15 +51,29 @@
 
 ### Not done in Stage 4
 - **Download an area for offline use:** the free tile servers used here forbid bulk downloading. It needs a provider that allows it (e.g. MapTiler/Stadia with a key) or self-hosted map files (PMTiles).
-- **Unmarked paths in trail search:** Overpass (the OSM query service) was overloaded during development. Waymarked Trails only knows waymarked routes, so areas like Tengchong show none.
+- ~~Unmarked paths in trail search~~ → solved with the OpenFreeMap path layer (tap any path). Areas with nothing mapped in OpenStreetMap (e.g. around Dayingshan) still show no paths.
 - **Background GPS recording with the screen off:** browsers can't do this. It needs a native app wrapper (e.g. Capacitor).
 - **Turn-by-turn navigation and off-route alerts**
 
-## Stage 5: hosting, accounts & sharing
+## ✅ Trail browsing (added after Stage 4)
 
-- Publish as a static website (possible today, see README)
-- Optional backend (e.g. Supabase) for accounts, sync across devices, and share links for single hikes
-- Paid/keyed tile provider (MapTiler, Stadia, Thunderforest) for public traffic
+- Every OpenStreetMap footpath/track/steps drawn boldly from zoom 12, with trail names and peak labels (OpenFreeMap vector tiles)
+- Tap a path → traced into a whole trail (named: by name across tiles; unnamed: to the next junction; pans to load more when it runs off the map) → full hike page with stats, profile and 3D flythrough, "Save to my library"
+- "Find trails" lists waymarked routes and named paths in view; both open as hike pages
+
+## Stage 5: hosting, accounts & sharing (in progress)
+
+Done:
+- **Share links** that carry the hike itself (`#hike=…`), no server or account; copy / native share; optional auto-flythrough
+- **Link formats:** `#gpx=<url>` for any hosted GPX/KML/TCX/GeoJSON, `#id=` for your own library (address bar follows the open hike), options `fly`, `cam`, `map`
+- **Embed mode** (`&embed=1`) with copy-paste `<iframe>` code
+- Generic link-preview card (Open Graph) for chats
+- Ready for GitHub Pages (`.nojekyll`, personal GPX folder git-ignored); commands in the README
+
+Still to do:
+- Publish the site (needs your go-ahead: it creates a public GitHub repository)
+- **Accounts & sync across devices:** needs a backend, e.g. Supabase (free tier) with sign-in by email link. Hikes would sync to your account, and share links could become short (`/h/abc123`) with per-hike preview images.
+- Keyed tile provider (MapTiler/Stadia) if the site gets real traffic
 
 ## Notes / known issues
 

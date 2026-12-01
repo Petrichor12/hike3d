@@ -4,7 +4,7 @@ import { toGPX } from './gpx.js';
 import { parseTrackFile, detectFormat } from './formats.js';
 import { resample, bounds, difficulty, fmtDist, fmtEle, fmtDuration } from './geo.js';
 import {
-  createMap, BASEMAPS, setBasemap, setLayerVisible, setTerrain, setTracksData, setSelectedData,
+  OSM_TRAIL_LAYERS, createMap, BASEMAPS, setBasemap, setLayerVisible, setTerrain, setTracksData, setSelectedData,
   routeGradient, flyToBounds,
 } from './map.js';
 import {
@@ -19,6 +19,8 @@ import { readPhotoFile, locateOnTrack } from './photos.js';
 import { MapRecorder, recordingSupported } from './recorder.js';
 import { drawVideoOverlay } from './video-overlay.js';
 import { initTools } from './tools.js';
+import { pathAt, traceTrail } from './osmtrails.js';
+import { buildShareLink, parseSharePayload, readHash, appBase } from './share.js';
 import * as store from './store.js';
 
 const $ = (s) => document.querySelector(s);
@@ -41,7 +43,7 @@ const SETTINGS_KEY = 'hike3d.settings';
 const settings = {
   basemap: 'topo', terrain: true, exaggeration: 1.3, hillshade: true, trails: false, showAll: true,
   layersOpen: !isMobile(), routeColor: 'solid', sort: 'region', statusFilter: 'all',
-  camMode: 'follow', pace: 'even', stopPhotos: true, stopWaypoints: true, summitOrbit: true, videoFormat: 'landscape',
+  osmTrails: true, camMode: 'follow', pace: 'even', stopPhotos: true, stopWaypoints: true, summitOrbit: true, videoFormat: 'landscape',
 };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}); } catch { /* ignore */ }
 const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* ignore */ } };
@@ -99,6 +101,7 @@ let wptMarkers = [];
 
 /* ── Persistence helpers ──────────────────────────── */
 function save(t) {
+  if (t.ephemeral) return Promise.resolve();
   return store.putTrack(toRecord(t)).catch((e) => {
     console.error('Save failed', e);
     toast('Couldn’t save to browser storage', true);
@@ -246,10 +249,13 @@ const SORTERS = {
   added: (a, b) => b.addedAt - a.addedAt,
 };
 
+/** Saved hikes (previews of OSM paths / shared links aren't part of the library until saved). */
+const libraryTracks = () => [...tracks.values()].filter((t) => !t.ephemeral);
+
 /** Hikes matching the search box (before the status filter) and after it. */
 function filteredTracks() {
   const q = $('#search').value.trim().toLowerCase();
-  const searched = [...tracks.values()].filter((t) => matchesSearch(t, q));
+  const searched = libraryTracks().filter((t) => matchesSearch(t, q));
   const shown = settings.statusFilter === 'all' ? searched : searched.filter((t) => t.status === settings.statusFilter);
   return { searched, shown: shown.sort(SORTERS[settings.sort] || SORTERS.region) };
 }
@@ -259,12 +265,12 @@ function refreshLibrary() {
   renderList();
   updateMapTracks();
   if (view === 'stats') renderStats();
-  const regions = [...new Set([...tracks.values()].map((t) => t.region).filter(Boolean))].sort();
+  const regions = [...new Set(libraryTracks().map((t) => t.region).filter(Boolean))].sort();
   $('#region-list').innerHTML = regions.map((r) => `<option value="${esc(r)}"></option>`).join('');
 }
 
 function renderSummary() {
-  const all = [...tracks.values()];
+  const all = libraryTracks();
   const done = all.filter((t) => t.status === 'completed');
   const dist = done.reduce((a, t) => a + t.stats.distance, 0);
   $('#lib-summary').innerHTML = all.length
@@ -334,7 +340,8 @@ function setHoverFeature(t) {
 
 function updateMapTracks() {
   if (!map.getSource('tracks')) return;
-  const visible = settings.showAll ? filteredTracks().shown.filter((t) => t !== selected) : [];
+  // An embedded hike shows only itself, never the visitor's own library.
+  const visible = settings.showAll && !embedMode ? filteredTracks().shown.filter((t) => t !== selected) : [];
   setTracksData(map, visible);
 }
 
@@ -346,7 +353,7 @@ function showView(name) {
 
 function renderStats() {
   const body = $('#stats-body');
-  body.innerHTML = statsHTML(tracks.values());
+  body.innerHTML = statsHTML(libraryTracks());
   body.querySelectorAll('[data-id]').forEach((b) => b.addEventListener('click', () => select(b.dataset.id)));
 }
 
@@ -358,7 +365,9 @@ function select(id, { zoom = true } = {}) {
   if (recorder) finishRecording(true);
   fly.stop(false);
   showBeatCard(null);
+  if (selected?.ephemeral && selected.id !== t.id) tracks.delete(selected.id);
   selected = t;
+  if (!t.ephemeral) setHash(`id=${encodeURIComponent(t.id)}`);
   if (!t.rs) t.rs = resample(t.pts, t.dist);
 
   setSelectedData(map, t);
@@ -398,7 +407,9 @@ function select(id, { zoom = true } = {}) {
 function deselect() {
   if (recorder) finishRecording(true);
   fly.unload();
+  if (selected?.ephemeral) tracks.delete(selected.id);
   selected = null;
+  if (!embedMode) setHash('');
   setSelectedData(map, null);
   [startMarker, endMarker, hikerMarker, hoverMarker, ...wptMarkers].forEach((m) => m.remove());
   wptMarkers = [];
@@ -419,18 +430,24 @@ function renderDetail(t) {
   $('#d-name').textContent = t.title;
   const diff = difficulty(s);
   $('#d-badges').innerHTML = [
-    done ? `<span class="badge done">${ICON_CHECK_SM}Completed${t.completedOn ? ` ${esc(fmtDate(t.completedOn))}` : ''}</span>` : '<span class="badge planned">Planned</span>',
+    t.ephemeral ? '' : done ? `<span class="badge done">${ICON_CHECK_SM}Completed${t.completedOn ? ` ${esc(fmtDate(t.completedOn))}` : ''}</span>` : '<span class="badge planned">Planned</span>',
     `<span class="badge diff-${diff.key}">${diff.label}</span>`,
     `<span class="badge">${isLoop(t) ? 'Loop' : 'One way'}</span>`,
   ].join('');
 
   for (const b of $$('#status-seg button')) b.setAttribute('aria-checked', String(b.dataset.status === t.status));
-  $('#completed-date-wrap').hidden = !done;
+  $('#completed-date-wrap').hidden = !done || preview;
   $('#inp-completed').value = t.completedOn || '';
   $('#inp-completed').max = todayIso();
 
   $('#d-desc').textContent = t.desc || '';
   $('#d-desc').hidden = !t.desc;
+  $('#d-links').innerHTML = (t.links || []).filter((l) => /^https?:\/\//.test(l.url)).map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`).join('');
+  const preview = !!t.ephemeral;
+  $('#d-preview').hidden = !preview;
+  $('#d-preview-title').textContent = t.previewLabel || 'Not in your library';
+  $('#d-preview-sub').textContent = preview ? 'Not saved yet \u2014 save it to track it, edit it or add photos' : '';
+  for (const id of ['#status-box', '#btn-edit', '#btn-delete', '#d-photos']) $(id).hidden = preview;
   $('#d-tags').innerHTML = t.tags.map((g) => `<button class="tag" data-tag="${esc(g)}" title="Show hikes tagged “${esc(g)}”">${esc(g)}</button>`).join('');
   $('#d-notes').textContent = t.notes || '';
 
@@ -832,6 +849,151 @@ function bindFlyControls() {
   $('#photo-input').addEventListener('change', (e) => { addPhotos([...e.target.files]); e.target.value = ''; });
 }
 
+/* ── Previews: hikes opened without saving (OSM paths, trails, shared links) ── */
+async function previewTrack(partial, { zoom = true, returnTo = null, previewLabel = '' } = {}) {
+  const rec = {
+    id: `preview-${newId()}`, addedAt: Date.now(), color: PALETTE[libraryTracks().length % PALETTE.length],
+    fileName: null, gpx: null, waypoints: [], ...partial,
+  };
+  if (!hasGpsElevation(rec.points)) {
+    try { rec.demEle = await sampleElevations(rec.points); rec.eleSource = 'dem'; } catch (e) { console.warn('Terrain elevation failed', e); }
+  }
+  const t = buildTrack(rec);
+  Object.assign(t, { ephemeral: true, returnTo, previewLabel });
+  tracks.set(t.id, t);
+  select(t.id, { zoom });
+  return t;
+}
+
+async function savePreview() {
+  const t = selected;
+  if (!t?.ephemeral) return;
+  tracks.delete(t.id);
+  const saved = buildTrack({ ...toRecord(t), id: newId(), addedAt: Date.now(), updatedAt: Date.now() }, t);
+  saved.rs = t.rs;
+  tracks.set(saved.id, saved);
+  selected = saved;
+  await save(saved);
+  setHash(`id=${encodeURIComponent(saved.id)}`);
+  refreshLibrary();
+  renderDetail(saved);
+  toast(`Saved \u201c${saved.title}\u201d to your library`);
+}
+
+let tracing = false;
+/** Trace the OSM path under a screen point (or a known named path) and open it as a preview hike. */
+async function openPath(info, opts = {}) {
+  if (!info || tracing) return;
+  tracing = true;
+  const busy = setTimeout(() => toast('Tracing the trail\u2026'), 400);
+  try {
+    const trace = await traceTrail(map, info);
+    if (!trace || trace.coords.length < 2) { toast('Could not trace that path', true); return; }
+    const title = trace.name || `Unnamed ${trace.kind.toLowerCase()}`;
+    const c = trace.coords[Math.floor(trace.coords.length / 2)];
+    await previewTrack({
+      name: title, title, region: '', format: 'osm',
+      desc: [trace.kind, trace.surface, trace.complete ? '' : 'may continue beyond the traced part'].filter(Boolean).join(' \u00b7 '),
+      points: trace.coords.map((p) => [p[0], p[1], null, null]),
+      links: [{ label: 'View on OpenStreetMap', url: `https://www.openstreetmap.org/#map=16/${c[1].toFixed(5)}/${c[0].toFixed(5)}` }],
+    }, { previewLabel: 'Path from OpenStreetMap', ...opts });
+  } finally {
+    clearTimeout(busy);
+    tracing = false;
+  }
+}
+
+/* ── Links: share, open from URL, embed ───────────── */
+let embedMode = false;
+let ignoreHashChange = false;
+
+function setHash(h) {
+  const url = h ? `#${h}` : location.pathname + location.search;
+  if ((h ? `#${h}` : '') === location.hash) return;
+  ignoreHashChange = true;
+  history.replaceState(null, '', url);
+  setTimeout(() => { ignoreHashChange = false; }, 0);
+}
+
+let shareFor = null;
+async function refreshShareLink() {
+  if (!shareFor) return;
+  const autoFly = $('#share-fly').checked;
+  const link = await buildShareLink(shareFor, { fly: autoFly, camera: autoFly ? fly.mode : null });
+  const embed = await buildShareLink(shareFor, { embed: true, fly: false });
+  $('#share-url').value = link.url;
+  const kb = (link.url.length / 1000).toFixed(1);
+  $('#share-meta').textContent = `${link.url.length.toLocaleString()} characters (${kb} k)${link.tolerance ? ` · route simplified to ${link.points} points (±${link.tolerance} m) to keep the link short` : ''}${link.url.length > 2000 ? ' · a few chat apps shorten very long links — if one does, share the GPX instead' : ''}`;
+  $('#share-embed').value = `<iframe src="${embed.url}" width="100%" height="520" style="border:0;border-radius:12px" allow="fullscreen; web-share" loading="lazy" title="${esc(shareFor.title)} — Hike3D"></iframe>`;
+}
+
+async function openShare() {
+  if (!selected) return;
+  shareFor = selected;
+  $('#share-local').hidden = !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  $('#btn-share-native').hidden = !navigator.share;
+  $('#share-url').value = 'Building link…';
+  $('#share-dialog').showModal();
+  await refreshShareLink();
+  $('#share-url').select();
+}
+
+async function copyText(text, okMsg) {
+  try { await navigator.clipboard.writeText(text); toast(okMsg); } catch { toast('Copy failed — select the text and copy it manually', true); }
+}
+
+/** Open whatever the URL fragment points at: #hike=… (shared), #gpx=URL, #id=… (own library), plus options. */
+async function openFromLink() {
+  const h = readHash();
+  let opened = false;
+  try {
+    if (h.hike) {
+      const rec = await parseSharePayload(h.hike);
+      await previewTrack(rec, { previewLabel: 'Shared hike' });
+      opened = true;
+    } else if (h.gpx) {
+      const url = new URL(h.gpx, appBase());
+      if (!/^https?:$/.test(url.protocol)) throw new Error('unsupported link');
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`could not download the GPX (HTTP ${res.status})`);
+      const text = await res.text();
+      const fileName = decodeURIComponent(url.pathname.split('/').pop() || 'route.gpx');
+      const [first] = parseTrackFile(text, fileName);
+      // no title: it's derived from the name like on import ("Region - Name" → region + title)
+      await previewTrack({ ...first, format: detectFormat(fileName, text) || 'gpx', fileName, gpx: null, links: [{ label: 'Source file', url: url.href }] }, { previewLabel: 'Linked hike' });
+      opened = true;
+    } else if (h.id) {
+      if (tracks.has(h.id)) { select(h.id); opened = true; }
+      else toast('That hike isn’t in this browser’s library — use Share to send hikes to other devices', true);
+    }
+  } catch (e) {
+    console.error(e);
+    toast(`Couldn’t open the link: ${e.message}`, true);
+  }
+  if (h.map && BASEMAPS[h.map]) $(`#basemap-seg button:nth-child(${Object.keys(BASEMAPS).indexOf(h.map) + 1})`)?.click();
+  if (opened && h.cam && CAMERA_MODES[h.cam]) { $('#sel-camera').value = h.cam; fly.setMode(h.cam); }
+  if (opened && h.fly) setTimeout(() => { if (selected && !fly.active) fly.play(); }, 2200);
+  if (opened && embedMode) renderEmbedChip();
+  return opened;
+}
+
+function enterEmbedMode() {
+  embedMode = true;
+  document.body.classList.add('embed');
+  $('#app').classList.add('sidebar-collapsed');
+  $('#layers').classList.add('collapsed');
+}
+
+function renderEmbedChip() {
+  const t = selected;
+  const chip = $('#embed-chip');
+  if (!t) { chip.hidden = true; return; }
+  $('#embed-title').textContent = t.title;
+  $('#embed-sub').textContent = `${fmtDist(t.stats.distance)}${t.stats.gain != null ? ` · ↑ ${fmtEle(t.stats.gain)}` : ''}`;
+  chip.href = location.href.replace(/[&#]embed=1/, '').replace(/#$/, '');
+  chip.hidden = false;
+}
+
 /* ── Camera helpers ───────────────────────────────── */
 function zoomToTrack(t, duration = 1800) {
   flyToBounds(map, t.bounds, { pitch: 52, duration, padding: mapPadding() });
@@ -966,6 +1128,25 @@ function bindMapEvents() {
   const tip = $('#map-tooltip');
   for (const layer of ['tracks-hit', 'starts']) bindTrackLayer(layer, tip);
 
+  const overOwnHike = (pt) => map.queryRenderedFeatures(pt, { layers: ['tracks-hit', 'starts', 'sel-hit'] }).length > 0;
+  map.on('mousemove', 'osm-paths-hit', (e) => {
+    if (fly.active || tools?.active === 'plan' || overOwnHike(e.point)) return;
+    const info = pathAt(map, e.point);
+    if (!info) return;
+    map.getCanvas().style.cursor = 'pointer';
+    const kind = info.cls === 'track' ? 'Track' : info.sub === 'steps' ? 'Steps' : 'Path';
+    tip.innerHTML = `<b>${esc(info.name || 'Unnamed path')}</b> <span class="muted">\u00b7 ${kind} \u00b7 click to open</span>`;
+    tip.style.left = `${e.point.x}px`;
+    tip.style.top = `${e.point.y}px`;
+    tip.hidden = false;
+  });
+  map.on('mouseleave', 'osm-paths-hit', () => { map.getCanvas().style.cursor = ''; tip.hidden = true; });
+  map.on('click', 'osm-paths-hit', (e) => {
+    if (fly.active || tools?.active === 'plan' || overOwnHike(e.point)) return;
+    tip.hidden = true;
+    openPath(pathAt(map, e.point), { returnTo: tools?.active === 'trails' ? 'trails' : null });
+  });
+
   map.on('mousemove', 'sel-hit', (e) => {
     if (!selected || fly.active) return;
     map.getCanvas().style.cursor = 'pointer';
@@ -1015,6 +1196,7 @@ function bindLayerPanel() {
   chk('#chk-terrain', 'terrain', (on) => { setTerrain(map, on, settings.exaggeration); $('#exag-row').hidden = !on; });
   chk('#chk-hillshade', 'hillshade', (on) => setLayerVisible(map, 'hillshade', on));
   chk('#chk-trails', 'trails', (on) => setLayerVisible(map, 'trails', on));
+  chk('#chk-osm', 'osmTrails', (on) => OSM_TRAIL_LAYERS.forEach((id) => setLayerVisible(map, id, on)));
   chk('#chk-all', 'showAll', () => updateMapTracks());
   $('#exag-row').hidden = !settings.terrain;
 
@@ -1052,9 +1234,9 @@ function bindUI() {
     if (f) restoreBackup(await f.text(), f.name);
   });
   $('#btn-backup').addEventListener('click', async () => {
-    if (!tracks.size) return toast('Nothing to back up yet');
+    if (!libraryTracks().length) return toast('Nothing to back up yet');
     const photos = await store.getAllPhotos().catch(() => []);
-    const json = await makeBackup([...tracks.values()], photos);
+    const json = await makeBackup(libraryTracks(), photos);
     downloadFile(`hike3d-backup-${todayIso()}.json`, json, 'application/json');
     toast(`Backup downloaded · ${tracks.size} hikes${photos.length ? `, ${photos.length} photos` : ''} · ${(json.length / 1e6).toFixed(1)} MB`);
   });
@@ -1069,7 +1251,9 @@ function bindUI() {
   }
 
   $('#btn-back').addEventListener('click', () => {
+    const backTo = selected?.returnTo;
     deselect();
+    if (backTo === 'trails') { tools?.open('trails'); return; }
     const { shown } = filteredTracks();
     if (shown.length) fitTracks(shown, 1600);
   });
@@ -1092,6 +1276,14 @@ function bindUI() {
   $('#d-elev-src').addEventListener('click', (e) => {
     const b = e.target.closest('[data-ele]');
     if (b) setElevationSource(b.dataset.ele, b);
+  });
+  $('#btn-save-preview').addEventListener('click', savePreview);
+  $('#btn-share').addEventListener('click', openShare);
+  $('#share-fly').addEventListener('change', refreshShareLink);
+  $('#btn-share-copy').addEventListener('click', () => copyText($('#share-url').value, 'Link copied'));
+  $('#btn-embed-copy').addEventListener('click', () => copyText($('#share-embed').value, 'Embed code copied'));
+  $('#btn-share-native').addEventListener('click', () => {
+    navigator.share({ title: `${shareFor?.title} — Hike3D`, text: shareFor?.title, url: $('#share-url').value }).catch(() => {});
   });
   $('#btn-edit').addEventListener('click', () => ($('#edit-form').hidden ? openEditForm() : closeEditForm()));
   $('#btn-edit-cancel').addEventListener('click', closeEditForm);
@@ -1166,14 +1358,16 @@ function toast(msg, isError = false) {
 
 /* ── Boot ─────────────────────────────────────────── */
 async function init() {
+  if (readHash().embed) enterEmbedMode();
   bindUI();
   bindLayerPanel();
   bindFlyControls();
+  if (embedMode) $('#layers').classList.add('collapsed'); // after bindLayerPanel, which restores the saved state
   onFlyState({ playing: false, active: false });
   const [records] = await Promise.all([store.getAllTracks().catch(() => []), mapLoaded]);
   bindMapEvents();
   tools = initTools({
-    map, fly, profile, settings, saveSettings, toast, segmented, downloadFile, addTrack, isMobile,
+    map, fly, profile, settings, saveSettings, toast, segmented, downloadFile, addTrack, isMobile, previewTrack, openPath,
     showView: (name) => showView(name),
     leaveSelection: () => { if (selected) deselect(); if (view === 'stats') showView('library'); },
     setTrailsOverlay: (on) => { const c = $('#chk-trails'); if (c.checked !== on) c.click(); },
@@ -1182,12 +1376,16 @@ async function init() {
     try { const t = buildTrack(rec); tracks.set(t.id, t); } catch (e) { console.warn('Skipping broken record', rec?.name, e); }
   }
   refreshLibrary();
-  const { shown } = filteredTracks();
-  if (shown.length) fitTracks(shown, 3000);
-  if (!(await store.isPersistent())) toast('Browser storage unavailable — hikes will not be saved between visits', true);
+  const linked = location.hash.length > 1 && (await openFromLink());
+  if (!linked) {
+    const { shown } = filteredTracks();
+    if (shown.length && !embedMode) fitTracks(shown, 3000);
+  }
+  window.addEventListener('hashchange', () => { if (!ignoreHashChange) openFromLink(); });
+  if (!embedMode && !(await store.isPersistent())) toast('Browser storage unavailable — hikes will not be saved between visits', true);
 
   // Installable app + offline support
-  if ('serviceWorker' in navigator && (window.isSecureContext || location.hostname === 'localhost')) {
+  if (!embedMode && 'serviceWorker' in navigator && (window.isSecureContext || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Service worker not registered', e));
   }
   window.addEventListener('offline', () => toast('You’re offline — areas you’ve viewed before still show; search, routing and trails need a connection'));
@@ -1204,6 +1402,7 @@ async function init() {
   window.hike3d = {
     map, fly, tracks, select, setStatus, importFiles, restoreBackup, addPhotos, startRecording, finishRecording,
     get selected() { return selected; }, get photos() { return selPhotos; }, get recorder() { return recorder; }, get tools() { return tools; },
+    buildShareLink, openFromLink,
     async importUrls(urls) {
       const files = await Promise.all(urls.map(async (u) => new File([await (await fetch(u)).text()], decodeURIComponent(u.split('/').pop()))));
       await importFiles(files);

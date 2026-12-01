@@ -4,8 +4,9 @@
 import { bindPlaceSearch } from './search.js';
 import { RoutePlanner, PLAN_MODES } from './planner.js';
 import { listTrails, trailDetails, trailCoords, describeTrail, symbolUrl, osmUrl, wmtUrl, GROUP_LABELS } from './trails.js';
+import { namedPathsInView } from './osmtrails.js';
 import { HikeRecorder } from './gps.js';
-import { cumulativeDistances, computeStats, resample, bounds, fmtDist, fmtEle, fmtDuration } from './geo.js';
+import { cumulativeDistances, computeStats, resample, fmtDist, fmtEle, fmtDuration } from './geo.js';
 import { toGPX } from './gpx.js';
 
 const $ = (s) => document.querySelector(s);
@@ -23,9 +24,6 @@ export function initTools(ctx) {
   };
 
   /* ── Extra map layers ─────────────────────────── */
-  map.addSource('trail-sel', { type: 'geojson', data: EMPTY });
-  map.addLayer({ id: 'trail-sel-casing', type: 'line', source: 'trail-sel', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#fff', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 5, 15, 9] } });
-  map.addLayer({ id: 'trail-sel-line', type: 'line', source: 'trail-sel', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#9085e9', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3, 15, 5.5] } });
   map.addSource('live', { type: 'geojson', data: EMPTY });
   map.addLayer({ id: 'live-line', type: 'line', source: 'live', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#e5484d', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3, 15, 5], 'line-opacity': 0.95 } });
 
@@ -163,7 +161,7 @@ export function initTools(ctx) {
   });
 
   /* ── Marked trails ────────────────────────────── */
-  let trailsCtrl = null, trailsTimer = 0, trailsOverlayWas = null, trailResults = [], shownTrail = null;
+  let trailsCtrl = null, trailsTimer = 0, trailsOverlayWas = null, trailResults = [];
   const onMoveEnd = () => { clearTimeout(trailsTimer); trailsTimer = setTimeout(refreshTrails, 600); };
   const onTrailClick = (e) => findTrailsAt(e.point);
 
@@ -172,7 +170,6 @@ export function initTools(ctx) {
     if (!ctx.settings.trails) ctx.setTrailsOverlay(true);
     map.on('moveend', onMoveEnd);
     map.on('click', onTrailClick);
-    $('#trail-detail').hidden = true;
     refreshTrails();
   }
   function stopTrails() {
@@ -181,21 +178,24 @@ export function initTools(ctx) {
     trailsCtrl?.abort();
     clearTimeout(trailsTimer);
     if (trailsOverlayWas === false) ctx.setTrailsOverlay(false);
-    map.getSource('trail-sel').setData(EMPTY);
-    shownTrail = null;
   }
 
-  const trailItem = (r) => {
+  const PATH_ICON = '<span class="trail-sym path"><svg viewBox="0 0 24 24"><path d="M3 18c4-1 5-6 9-7s5-6 9-7" stroke-dasharray="3 2.4" /></svg></span>';
+  let pathResults = [];
+
+  const routeItem = (r) => {
     const sym = r.symbol_id ? `<img class="trail-sym" src="${symbolUrl(r.symbol_id)}" alt="" loading="lazy" />` : '<span class="trail-sym none"></span>';
     const meta = [GROUP_LABELS[r.group], r.ref, (r.itinerary || []).slice(0, 2).join(' → '), r.local_name && r.local_name !== r.name ? r.local_name : ''].filter(Boolean).join(' · ');
-    return `<li class="trail-item${shownTrail?.id === r.id ? ' active' : ''}" data-id="${r.id}">${sym}<div><div class="t-name">${esc(r.name || r.ref || `Route ${r.id}`)}</div><div class="t-meta">${esc(meta)}</div></div></li>`;
+    return `<li class="trail-item" data-kind="route" data-id="${r.id}">${sym}<div><div class="t-name">${esc(r.name || r.ref || `Route ${r.id}`)}</div><div class="t-meta">${esc(meta || 'Waymarked route')}</div></div></li>`;
   };
+  const pathItem = (pth, i) => `<li class="trail-item" data-kind="path" data-i="${i}">${PATH_ICON}<div><div class="t-name">${esc(pth.name)}</div><div class="t-meta">${esc(pth.kind)} · ~${fmtDist(pth.length)} mapped in view</div></div></li>`;
 
   async function refreshTrails() {
     if (tool !== 'trails') return;
     const status = $('#trails-status');
-    if (map.getZoom() < 8.5) {
-      status.textContent = 'Zoom in closer to list the marked trails in view.';
+    const z = map.getZoom();
+    if (z < 8.5) {
+      status.textContent = 'Zoom in closer to see the trails here.';
       $('#trail-list').innerHTML = '';
       return;
     }
@@ -203,84 +203,70 @@ export function initTools(ctx) {
     trailsCtrl = new AbortController();
     status.textContent = 'Looking for trails…';
     const b = map.getBounds();
+    let routesFailed = false;
     try {
       trailResults = await listTrails([[b.getWest(), b.getSouth()], [b.getEast(), b.getNorth()]], { limit: 50, signal: trailsCtrl.signal });
       const order = { LOC: 0, REG: 1, NAT: 2, INT: 3 };
       trailResults.sort((a, b2) => (order[a.group] ?? 4) - (order[b2.group] ?? 4) || String(a.name).localeCompare(String(b2.name)));
-      status.textContent = trailResults.length
-        ? `${trailResults.length}${trailResults.length >= 50 ? '+' : ''} marked trail${trailResults.length === 1 ? '' : 's'} in view. Click one on the map or below.`
-        : 'No marked trails mapped in this area. Try zooming out, or plan your own route.';
-      $('#trail-list').innerHTML = trailResults.map(trailItem).join('');
     } catch (e) {
       if (e.name === 'AbortError') return;
-      status.textContent = 'Trail data is unavailable right now (offline or service busy).';
+      trailResults = [];
+      routesFailed = true;
     }
+    if (tool !== 'trails') return;
+    // Named footpaths straight from the map data that's already loaded (needs a closer zoom).
+    pathResults = z >= 12.5 && ctx.settings.osmTrails !== false ? namedPathsInView(map).slice(0, 40) : [];
+    const parts = [];
+    if (trailResults.length) parts.push(`<li class="trail-section">Waymarked routes</li>${trailResults.map(routeItem).join('')}`);
+    if (pathResults.length) parts.push(`<li class="trail-section">Named paths in view</li>${pathResults.map(pathItem).join('')}`);
+    $('#trail-list').innerHTML = parts.join('');
+    const bits = [];
+    if (trailResults.length) bits.push(`${trailResults.length}${trailResults.length >= 50 ? '+' : ''} waymarked route${trailResults.length === 1 ? '' : 's'}`);
+    if (pathResults.length) bits.push(`${pathResults.length} named path${pathResults.length === 1 ? '' : 's'}`);
+    status.textContent = bits.length
+      ? `${bits.join(' and ')} here. Tap any path on the map too — unnamed ones work as well.`
+      : z < 12.5
+        ? `${routesFailed ? 'Route data is unavailable right now. ' : 'No waymarked routes here. '}Zoom in further to list footpaths, or tap a path on the map.`
+        : 'No named trails mapped here. Tap any dashed path on the map to open it, or plan your own route.';
   }
 
   async function findTrailsAt(point) {
+    // OSM paths under the click are opened by the app's own path handler.
+    if (map.queryRenderedFeatures([[point.x - 6, point.y - 6], [point.x + 6, point.y + 6]], { layers: ['osm-paths-hit'] }).length) return;
     const pad = 10;
     const sw = map.unproject([point.x - pad, point.y + pad]), ne = map.unproject([point.x + pad, point.y - pad]);
     try {
       const hits = await listTrails([[sw.lng, sw.lat], [ne.lng, ne.lat]], { limit: 5 });
-      if (hits.length) showTrail(hits[0].id);
-      else toast('No marked trail right there');
-    } catch { toast('Trail data is unavailable right now', true); }
+      if (hits.length) openRoute(hits[0].id);
+    } catch { /* ignore: clicking empty map */ }
   }
 
   $('#trail-list').addEventListener('click', (e) => {
-    const li = e.target.closest('[data-id]');
-    if (li) showTrail(+li.dataset.id);
+    const li = e.target.closest('.trail-item');
+    if (!li) return;
+    if (li.dataset.kind === 'route') openRoute(+li.dataset.id);
+    else {
+      const pth = pathResults[+li.dataset.i];
+      if (pth) ctx.openPath({ name: pth.name, lngLat: pth.at }, { returnTo: 'trails' });
+    }
   });
 
-  async function showTrail(id) {
-    const box = $('#trail-detail');
-    box.hidden = false;
-    box.innerHTML = '<p class="hint-text">Loading trail…</p>';
+  /** Open a waymarked route as a full hike page (preview until saved). */
+  async function openRoute(id) {
+    toast('Loading trail…');
     let details;
-    try { details = await trailDetails(id); } catch { box.innerHTML = '<p class="hint-text">Couldn’t load this trail.</p>'; return; }
-    if (tool !== 'trails') return;
+    try { details = await trailDetails(id); } catch { toast('Could not load this trail', true); return; }
     const info = describeTrail(details);
+    if ((info.length || 0) > 400000) { toast(`${info.name} is a long-distance route — too long to open as one hike. Plan a section with the route planner.`, true); return; }
     const coords = trailCoords(details);
-    shownTrail = { id, info, coords };
-    document.querySelectorAll('.trail-item').forEach((n) => n.classList.toggle('active', +n.dataset.id === id));
-    map.getSource('trail-sel').setData(coords.length ? { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } : EMPTY);
-    if (coords.length) {
-      const cam = map.cameraForBounds(bounds(coords), { padding: { top: 80, bottom: 60, left: 60, right: 60 } });
-      if (cam) map.flyTo({ ...cam, zoom: Math.min(cam.zoom - 0.3, 15.5), pitch: 45, duration: 1800, essential: true });
-    }
-    const tooLong = (info.length || 0) > 400000;
-    box.innerHTML = `
-      <h3>${info.symbolId ? `<img class="trail-sym" src="${symbolUrl(info.symbolId)}" alt="" />` : ''}${esc(info.name)}</h3>
-      <div class="sub">${esc([info.group && `${info.group} trail`, info.ref, info.length ? fmtDist(info.length) : '', info.difficulty, info.roundtrip ? 'round trip' : ''].filter(Boolean).join(' · '))}</div>
-      ${info.localName ? `<p>${esc(info.localName)}</p>` : ''}
-      ${info.from || info.to ? `<p>${esc([info.from, info.to].filter(Boolean).join(' → '))}</p>` : ''}
-      ${info.description ? `<p class="muted">${esc(info.description)}</p>` : ''}
-      ${info.operator ? `<p class="muted">Maintained by ${esc(info.operator)}</p>` : ''}
-      <div class="links">
-        <a href="${osmUrl(id)}" target="_blank" rel="noopener">OpenStreetMap</a>
-        <a href="${wmtUrl(id)}" target="_blank" rel="noopener">Waymarked Trails</a>
-        ${info.website ? `<a href="${esc(info.website)}" target="_blank" rel="noopener">Website</a>` : ''}
-      </div>
-      <button class="btn btn-primary btn-block" id="btn-trail-save" ${tooLong || coords.length < 2 ? 'disabled' : ''}>Save as planned hike</button>
-      ${tooLong ? '<p class="hint-text" style="margin-top:8px">This is a long-distance route — too long to save as one hike. Plan a section with the route planner instead.</p>' : ''}`;
-    $('#btn-trail-save')?.addEventListener('click', saveShownTrail);
-  }
-
-  async function saveShownTrail() {
-    if (!shownTrail) return;
-    const btn = $('#btn-trail-save');
-    btn.disabled = true;
-    btn.textContent = 'Getting elevation…';
-    const { info, coords, id } = shownTrail;
-    // No elevation in OSM geometry: addTrack fills it from the terrain model.
-    const rec = {
+    if (coords.length < 2) { toast('This trail has no usable geometry', true); return; }
+    const links = [{ label: 'OpenStreetMap', url: osmUrl(id) }, { label: 'Waymarked Trails', url: wmtUrl(id) }];
+    if (info.website) links.push({ label: 'Website', url: info.website });
+    await ctx.previewTrack({
       name: info.name, title: info.name, region: '', format: 'osm',
-      desc: [info.localName, info.description, `OpenStreetMap route ${id}`].filter(Boolean).join(' · '),
-      points: coords.map((c) => [c[0], c[1], null, null]), waypoints: [],
-    };
-    await ctx.addTrack(rec);
-    close();
-    toast(`Saved “${info.name}” as a planned hike`);
+      desc: [info.localName, info.difficulty && `Difficulty: ${info.difficulty}`, info.from || info.to ? [info.from, info.to].filter(Boolean).join(' → ') : '', info.description, info.operator && `Maintained by ${info.operator}`].filter(Boolean).join(' · '),
+      points: coords.map((c) => [c[0], c[1], null, null]), links,
+    }, { previewLabel: `${info.group ? `${info.group} ` : ''}waymarked route`, returnTo: 'trails' });
   }
 
   /* ── GPS recording ────────────────────────────── */

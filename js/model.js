@@ -12,7 +12,7 @@ export const STATUSES = {
 /** Fields persisted in IndexedDB and in backups. Everything else on a track is derived. */
 const FIELDS = [
   'id', 'name', 'title', 'region', 'desc', 'notes', 'tags', 'status', 'completedOn',
-  'fileName', 'format', 'color', 'addedAt', 'updatedAt', 'gpx', 'points', 'waypoints', 'eleSource', 'demEle',
+  'fileName', 'format', 'color', 'addedAt', 'updatedAt', 'gpx', 'points', 'waypoints', 'eleSource', 'demEle', 'links',
 ];
 
 const pad = (n) => String(n).padStart(2, '0');

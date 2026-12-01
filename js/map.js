@@ -59,12 +59,15 @@ export function createMap(container, settings) {
     paint: { 'hillshade-shadow-color': '#3d3423', 'hillshade-highlight-color': '#ffffff', 'hillshade-exaggeration': 0.3 },
   });
   layers.push({ id: 'trails', type: 'raster', source: 'trails', layout: { visibility: settings.trails ? 'visible' : 'none' }, paint: { 'raster-opacity': 0.9 } });
+  sources.osm = { type: 'vector', url: 'https://tiles.openfreemap.org/planet', attribution: 'Paths & peaks: <a href="https://openfreemap.org">OpenFreeMap</a> · © OpenStreetMap contributors' };
+  layers.push(...osmTrailLayers(settings.osmTrails !== false));
 
   const map = new maplibregl.Map({
     container,
     style: {
       version: 8,
       projection: { type: 'globe' },
+      glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
       sources,
       layers,
       terrain: settings.terrain ? { source: 'dem', exaggeration: settings.exaggeration } : undefined,
@@ -74,7 +77,9 @@ export function createMap(container, settings) {
     maxPitch: 85,
     attributionControl: { compact: true },
     canvasContextAttributes: { antialias: true },
+    localIdeographFontFamily: '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif', // Chinese/Japanese labels drawn locally
   });
+  map.on('styleimagemissing', (e) => { if (e.id === 'peak') map.addImage('peak', peakIcon(), { pixelRatio: 2 }); });
 
   patchTerrainEaseElevation(map);
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
@@ -97,6 +102,64 @@ export function createMap(container, settings) {
     addTrackLayers(map);
   });
   return map;
+}
+
+/* ── OpenStreetMap paths & peaks (OpenFreeMap vector tiles, OpenMapTiles schema) ── */
+export const OSM_PATH_FILTER = ['all',
+  ['in', ['get', 'class'], ['literal', ['path', 'track']]],
+  ['!', ['in', ['coalesce', ['get', 'subclass'], ''], ['literal', ['platform', 'pedestrian', 'cycleway', 'corridor']]]],
+];
+export const OSM_TRAIL_LAYERS = ['osm-paths-casing', 'osm-paths', 'osm-paths-hit', 'osm-path-labels', 'osm-peaks'];
+
+function osmTrailLayers(visible) {
+  const visibility = visible ? 'visible' : 'none';
+  const src = { source: 'osm', 'source-layer': 'transportation', filter: OSM_PATH_FILTER, minzoom: 12 };
+  const width = (a, b) => ['interpolate', ['linear'], ['zoom'], 12, a, 16, b];
+  return [
+    { id: 'osm-paths-casing', type: 'line', ...src, layout: { visibility, 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': width(2.6, 6), 'line-opacity': ['interpolate', ['linear'], ['zoom'], 12, 0.55, 14, 0.85] } },
+    {
+      id: 'osm-paths', type: 'line', ...src,
+      layout: { visibility, 'line-join': 'round' },
+      paint: {
+        // footpaths raspberry, steps darker, tracks brown — dashed like trail maps (Komoot/AllTrails style)
+        'line-color': ['case', ['==', ['get', 'class'], 'track'], '#8a5a2b', ['==', ['get', 'subclass'], 'steps'], '#7a1538', '#c2255c'],
+        'line-width': width(1.3, 3.2),
+        'line-dasharray': [2, 1.2],
+      },
+    },
+    { id: 'osm-paths-hit', type: 'line', ...src, layout: { visibility }, paint: { 'line-color': '#000', 'line-width': 16, 'line-opacity': 0 } },
+    {
+      id: 'osm-path-labels', type: 'symbol', source: 'osm', 'source-layer': 'transportation_name', minzoom: 13,
+      filter: ['all', ['in', ['get', 'class'], ['literal', ['path', 'track']]], ['has', 'name']],
+      layout: {
+        visibility, 'symbol-placement': 'line', 'text-field': ['coalesce', ['get', 'name_en'], ['get', 'name']],
+        'text-font': ['Noto Sans Regular'], 'text-size': 11.5, 'text-max-angle': 60, 'symbol-spacing': 280, // trails wind: allow sharper bends than road labels
+      },
+      paint: { 'text-color': '#5a0f2a', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 },
+    },
+    {
+      id: 'osm-peaks', type: 'symbol', source: 'osm', 'source-layer': 'mountain_peak', minzoom: 10,
+      filter: ['all', ['in', ['get', 'class'], ['literal', ['peak', 'volcano']]], ['has', 'name']],
+      layout: {
+        visibility, 'icon-image': 'peak', 'icon-size': 1, 'text-font': ['Noto Sans Bold'], 'text-size': 11,
+        'text-field': ['case', ['has', 'ele'],
+          ['format', ['coalesce', ['get', 'name_en'], ['get', 'name']], {}, '\n', {}, ['concat', ['to-string', ['round', ['get', 'ele']]], ' m'], { 'font-scale': 0.85 }],
+          ['coalesce', ['get', 'name_en'], ['get', 'name']]],
+        'text-anchor': 'top', 'text-offset': [0, 0.55], 'text-optional': true, 'symbol-sort-key': ['-', 0, ['coalesce', ['get', 'ele'], 0]],
+      },
+      paint: { 'text-color': '#2a2a2a', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 },
+    },
+  ];
+}
+
+function peakIcon() {
+  const s = 24;
+  const c = Object.assign(document.createElement('canvas'), { width: s, height: s });
+  const x = c.getContext('2d');
+  x.beginPath(); x.moveTo(s / 2, 3); x.lineTo(s - 3, s - 5); x.lineTo(3, s - 5); x.closePath();
+  x.fillStyle = '#4a3b2a'; x.strokeStyle = '#ffffff'; x.lineWidth = 2.5; x.lineJoin = 'round';
+  x.stroke(); x.fill();
+  return x.getImageData(0, 0, s, s);
 }
 
 /**
