@@ -68,9 +68,33 @@ export async function sampleElevations(points) {
     const i = (((py % SIZE) + SIZE) % SIZE) * SIZE + (((px % SIZE) + SIZE) % SIZE);
     return data[i * 4] * 256 + data[i * 4 + 1] + data[i * 4 + 2] / 256 - 32768;
   };
-  return corners.map(({ x0, y0, tx, ty }) => {
+  const raw = corners.map(({ x0, y0, tx, ty }) => {
     const a = at(x0, y0), b = at(x0 + 1, y0), c = at(x0, y0 + 1), d = at(x0 + 1, y0 + 1);
-    const e = (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
-    return Math.round(e * 10) / 10;
+    return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
   });
+  return smoothAlong(points, raw, 75).map((e) => Math.round(e * 10) / 10);
+}
+
+/**
+ * Moving average over ±halfWindow metres along the path. Terrain pixels are 15–20 m wide, so a path cut into a
+ * steep slope picks up the slope above and below it; without smoothing that noise inflates elevation gain by
+ * 30–50% (e.g. Tiger Leaping Gorge: 1,797 m raw vs 1,288 m smoothed, ~1,280 m published).
+ */
+function smoothAlong(points, values, halfWindow) {
+  const n = points.length;
+  const dist = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    const [lon1, lat1] = points[i - 1], [lon2, lat2] = points[i];
+    const x = ((lon2 - lon1) * Math.PI / 180) * Math.cos(((lat1 + lat2) / 2) * Math.PI / 180);
+    const y = ((lat2 - lat1) * Math.PI) / 180;
+    dist[i] = dist[i - 1] + Math.hypot(x, y) * 6371008.8;
+  }
+  const out = new Array(n);
+  let lo = 0, hi = 0, sum = 0;
+  for (let i = 0; i < n; i++) {
+    while (hi < n && dist[hi] <= dist[i] + halfWindow) sum += values[hi++];
+    while (dist[lo] < dist[i] - halfWindow) sum -= values[lo++];
+    out[i] = sum / (hi - lo);
+  }
+  return out;
 }

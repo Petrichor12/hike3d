@@ -1,0 +1,94 @@
+// Hike3D service worker: makes the app installable and usable offline.
+// - App files: network first (so updates show up immediately when online), cached copy when offline.
+// - Map tiles: cached as you view them (stale-while-revalidate), capped in size, so areas you've looked at
+//   still show offline. This is ordinary browser caching of viewed tiles — no bulk downloading.
+// - Search, routing and trail APIs: always live (not cached).
+
+const SHELL_CACHE = 'hike3d-shell-v4';
+const TILE_CACHE = 'hike3d-tiles-v1';
+const MAX_TILES = 4000;
+
+const SHELL = [
+  './', 'index.html', 'css/style.css', 'favicon.svg', 'manifest.webmanifest',
+  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
+  'js/main.js', 'js/map.js', 'js/geo.js', 'js/gpx.js', 'js/formats.js', 'js/model.js', 'js/store.js', 'js/dem.js',
+  'js/colors.js', 'js/profile.js', 'js/flythrough.js', 'js/stats-view.js', 'js/photos.js', 'js/recorder.js',
+  'js/video-overlay.js', 'js/search.js', 'js/planner.js', 'js/trails.js', 'js/gps.js', 'js/tools.js',
+  'https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js',
+  'https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css',
+];
+
+const TILE_HOSTS = [
+  /(^|\.)tile\.opentopomap\.org$/, /^tile\.openstreetmap\.org$/, /^server\.arcgisonline\.com$/,
+  /^s3\.amazonaws\.com$/, /^tile\.waymarkedtrails\.org$/,
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(SHELL_CACHE);
+    // Add one by one so a single failure (e.g. CDN hiccup) doesn't abort the install.
+    await Promise.all(SHELL.map((url) => cache.add(new Request(url, { cache: 'reload' })).catch((e) => console.warn('SW: not cached', url, e))));
+    await self.skipWaiting();
+  })());
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    for (const key of await caches.keys()) {
+      if (key.startsWith('hike3d-shell-') && key !== SHELL_CACHE) await caches.delete(key);
+    }
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (TILE_HOSTS.some((re) => re.test(url.hostname)) && (url.hostname !== 's3.amazonaws.com' || url.pathname.startsWith('/elevation-tiles-prod/'))) {
+    event.respondWith(tile(event));
+  } else if (url.origin === self.location.origin || url.hostname === 'unpkg.com') {
+    if (url.pathname.includes('/GPX/')) return; // personal files: never cache
+    event.respondWith(networkFirst(req));
+  }
+  // everything else (Photon, BRouter, Waymarked Trails API, …) goes straight to the network
+});
+
+async function networkFirst(req) {
+  const cache = await caches.open(SHELL_CACHE);
+  try {
+    const res = await fetch(req);
+    if (res.ok) cache.put(req, res.clone());
+    return res;
+  } catch (e) {
+    const hit = await cache.match(req, { ignoreSearch: true });
+    if (hit) return hit;
+    if (req.mode === 'navigate') return (await cache.match('index.html')) || Response.error();
+    throw e;
+  }
+}
+
+let putsSinceTrim = 0;
+async function tile(event) {
+  const req = event.request;
+  const cache = await caches.open(TILE_CACHE);
+  const hit = await cache.match(req);
+  const refresh = fetch(req).then(async (res) => {
+    if (res.ok || res.type === 'opaque') {
+      await cache.put(req, res.clone());
+      if (++putsSinceTrim >= 100) { putsSinceTrim = 0; trim(cache); }
+    }
+    return res;
+  });
+  if (hit) {
+    event.waitUntil(refresh.catch(() => {}));
+    return hit;
+  }
+  return refresh.catch(() => new Response('', { status: 504, statusText: 'offline' }));
+}
+
+async function trim(cache) {
+  const keys = await cache.keys();
+  const extra = keys.length - MAX_TILES;
+  for (let i = 0; i < extra; i++) await cache.delete(keys[i]); // oldest first (insertion order)
+}

@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Hike3D</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <meta name="theme-color" content="#151c19" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css" />
   <link rel="stylesheet" href="css/style.css" />
   <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
@@ -66,6 +70,45 @@
         </button>
         <h2 class="view-title">Your hiking stats</h2>
         <div id="stats-body"></div>
+      </section>
+
+      <!-- Route planner view -->
+      <section id="view-plan" class="view" hidden>
+        <button class="btn btn-ghost btn-sm back" data-close-tool>
+          <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6" /></svg> Library
+        </button>
+        <h2 class="view-title">Plan a route</h2>
+        <p class="hint-text">Click the map to add points. Drag a point to move it, click it to remove it. Use the search box to jump to an area.</p>
+        <div class="row-label">New segments follow</div>
+        <div class="seg" id="plan-mode-seg"></div>
+        <div class="stats plan-stats" id="plan-stats"></div>
+        <div class="plan-tools">
+          <button id="btn-plan-undo" class="btn btn-ghost btn-sm">Undo</button>
+          <button id="btn-plan-reverse" class="btn btn-ghost btn-sm">Reverse</button>
+          <button id="btn-plan-loop" class="btn btn-ghost btn-sm" title="Route back to the first point">Back to start</button>
+          <button id="btn-plan-clear" class="btn btn-ghost btn-sm danger">Clear</button>
+        </div>
+        <form id="plan-form" class="edit-form plan-form" autocomplete="off">
+          <label>Name <input name="title" maxlength="120" placeholder="New route" /></label>
+          <label>Region <input name="region" list="region-list" maxlength="60" placeholder="optional" /></label>
+          <div class="form-actions">
+            <button type="button" id="btn-plan-gpx" class="btn btn-ghost btn-sm">Export GPX</button>
+            <button type="submit" class="btn btn-primary btn-sm">Save as planned hike</button>
+          </div>
+        </form>
+        <p class="credit">Routing: <a href="https://brouter.de" target="_blank" rel="noopener">BRouter</a> with OpenStreetMap data. Straight segments use terrain elevation.</p>
+      </section>
+
+      <!-- Trails view -->
+      <section id="view-trails" class="view" hidden>
+        <button class="btn btn-ghost btn-sm back" data-close-tool>
+          <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6" /></svg> Library
+        </button>
+        <h2 class="view-title">Marked trails here</h2>
+        <p class="hint-text" id="trails-status">Move the map to search. Click a trail on the map or in the list.</p>
+        <div id="trail-detail" class="trail-detail" hidden></div>
+        <ul id="trail-list" class="trail-list"></ul>
+        <p class="credit">Trail data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors via <a href="https://hiking.waymarkedtrails.org" target="_blank" rel="noopener">Waymarked Trails</a>.</p>
       </section>
 
       <!-- Track detail view -->
@@ -165,6 +208,24 @@
           <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
         </button>
 
+        <div class="place-search" id="place-search">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+          <input id="place-input" type="search" placeholder="Search places or 25.13, 98.46" autocomplete="off" spellcheck="false" />
+          <ul id="place-results" class="place-results" hidden></ul>
+        </div>
+
+        <div class="map-tools" id="map-tools">
+          <button id="tool-plan" class="btn btn-icon map-tool" title="Plan a route">
+            <svg viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.2" /><circle cx="18" cy="6" r="2.2" /><path d="M8 17c6 0 2-9 8-10" stroke-dasharray="2.5 2.2" /></svg>
+          </button>
+          <button id="tool-trails" class="btn btn-icon map-tool" title="Find marked trails here">
+            <svg viewBox="0 0 24 24"><path d="M12 21V4M12 5h6l2 2.5-2 2.5h-6M12 12H6l-2 2.5L6 17h6" /></svg>
+          </button>
+          <button id="tool-record" class="btn btn-icon map-tool" title="Record a hike with GPS">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3.5" class="fill" /></svg>
+          </button>
+        </div>
+
         <!-- Layers panel -->
         <div id="layers" class="panel layers">
           <button id="btn-layers" class="layers-head" title="Show / hide map layers">
@@ -195,6 +256,16 @@
           <span class="rec-dot"></span><b>REC</b><span id="rec-time" class="mono">0:00</span>
           <button id="btn-rec-stop" class="btn btn-sm btn-primary">Stop &amp; save</button>
           <button id="btn-rec-cancel" class="btn btn-sm btn-ghost">Discard</button>
+        </div>
+        <div id="gps-bar" class="gps-bar" hidden>
+          <span class="rec-dot" id="gps-dot"></span>
+          <span class="mono" id="gps-time">0:00:00</span>
+          <span class="mono" id="gps-dist">0.00 km</span>
+          <span class="mono muted" id="gps-alt"></span>
+          <span class="muted small" id="gps-status"></span>
+          <button id="btn-gps-pause" class="btn btn-sm btn-ghost">Pause</button>
+          <button id="btn-gps-finish" class="btn btn-sm btn-primary">Finish</button>
+          <button id="btn-gps-discard" class="btn btn-sm btn-ghost" title="Throw this recording away">✕</button>
         </div>
         <div id="map-tooltip" class="map-tooltip" hidden></div>
         <div id="fly-hint" class="fly-hint" hidden>Drag to orbit · scroll to zoom · <kbd>Space</kbd> play/pause · <kbd>Esc</kbd> exit</div>

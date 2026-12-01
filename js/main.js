@@ -18,6 +18,7 @@ import { Flythrough, CAMERA_MODES } from './flythrough.js';
 import { readPhotoFile, locateOnTrack } from './photos.js';
 import { MapRecorder, recordingSupported } from './recorder.js';
 import { drawVideoOverlay } from './video-overlay.js';
+import { initTools } from './tools.js';
 import * as store from './store.js';
 
 const $ = (s) => document.querySelector(s);
@@ -84,6 +85,7 @@ let photoMarkers = [];
 let recorder = null;
 let recState = null;
 let videoBeat = null; // { beat, shownAt, hiddenAt } for overlay fades
+let tools = null; // map tools (search, planner, trails, GPS) — set up in init()
 const profile = new ElevationProfile($('#profile'), {
   onHover: showHover,
   onSeek: (d) => fly.seek(d),
@@ -199,6 +201,22 @@ async function restoreBackup(text, fileName = 'backup') {
   if (selected) select(selected.id, { zoom: false });
   toast(`Restored ${restored} hike${restored === 1 ? '' : 's'}${kept ? ` · ${kept} already up to date` : ''}${photosAdded ? ` · ${photosAdded} photo${photosAdded > 1 ? 's' : ''}` : ''}`);
   if (restored && !selected) fitTracks([...tracks.values()]);
+}
+
+/** Add a hike created inside the app (route planner, OSM trail, GPS recording) and open it. */
+async function addTrack(partial) {
+  const rec = {
+    id: newId(), addedAt: Date.now(), color: PALETTE[tracks.size % PALETTE.length], fileName: null, gpx: null, waypoints: [], ...partial,
+  };
+  if (!hasGpsElevation(rec.points)) {
+    try { rec.demEle = await sampleElevations(rec.points); rec.eleSource = 'dem'; } catch (e) { console.warn('Terrain elevation failed', e); }
+  }
+  const t = buildTrack(rec);
+  tracks.set(t.id, t);
+  await save(t);
+  refreshLibrary();
+  select(t.id);
+  return t;
 }
 
 function downloadFile(name, data, type) {
@@ -322,9 +340,7 @@ function updateMapTracks() {
 
 function showView(name) {
   view = name;
-  $('#view-library').hidden = name !== 'library';
-  $('#view-stats').hidden = name !== 'stats';
-  $('#view-track').hidden = name !== 'track';
+  for (const v of ['library', 'stats', 'track', 'plan', 'trails']) $(`#view-${v}`).hidden = name !== v;
   if (name === 'stats') renderStats();
 }
 
@@ -338,6 +354,7 @@ function renderStats() {
 function select(id, { zoom = true } = {}) {
   const t = tracks.get(id);
   if (!t) return;
+  if (tools?.active) tools.close();
   if (recorder) finishRecording(true);
   fly.stop(false);
   showBeatCard(null);
@@ -433,7 +450,7 @@ function renderDetail(t) {
   if (t.eleSource === 'dem') {
     src.innerHTML = `Elevation from the terrain model${gps ? ' · <button class="linkish" data-ele="gpx">use GPS elevation from the file</button>' : ' (the file had none)'}`;
   } else if (gps) {
-    src.innerHTML = 'Elevation from GPS in the file · <button class="linkish" data-ele="dem">use terrain model instead</button>';
+    src.innerHTML = `Elevation from ${t.format === 'planned' ? 'the route planner' : 'GPS in the file'} · <button class="linkish" data-ele="dem">use terrain model instead</button>`;
   } else {
     src.innerHTML = 'No elevation data · <button class="linkish" data-ele="dem">get it from the terrain model</button>';
   }
@@ -899,7 +916,7 @@ function onFlyState({ playing, active }) {
 
 function showHover(d) {
   profile.setHover(d);
-  if (d == null || !selected) return hoverMarker.remove();
+  if (d == null || !fly.rs) return hoverMarker.remove();
   hoverMarker.setLngLat(fly.posAt(d));
   if (!onMap(hoverMarker)) hoverMarker.addTo(map);
 }
@@ -919,7 +936,7 @@ function nearestDistance(t, lngLat) {
 /* ── Map interactions ─────────────────────────────── */
 function bindTrackLayer(layer, tip) {
   map.on('mousemove', layer, (e) => {
-    if (fly.active) return;
+    if (fly.active || tools?.active) return;
     const t = tracks.get(e.features[0].properties.id);
     if (!t) return;
     map.getCanvas().style.cursor = 'pointer';
@@ -939,7 +956,7 @@ function bindTrackLayer(layer, tip) {
     tip.hidden = true;
   });
   map.on('click', layer, (e) => {
-    if (fly.active) return;
+    if (fly.active || tools?.active) return;
     const hitSel = map.queryRenderedFeatures(e.point, { layers: ['sel-hit'] }).length;
     if (!hitSel) select(e.features[0].properties.id);
   });
@@ -1125,7 +1142,13 @@ function bindUI() {
 
   // Keyboard
   window.addEventListener('keydown', (e) => {
-    if ((e.target instanceof Element && e.target.closest('input, select, textarea')) || !selected) return;
+    if (e.target instanceof Element && e.target.closest('input, select, textarea')) return;
+    if (tools?.active) {
+      if (e.key === 'Escape') tools.close();
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); tools.undo(); }
+      return;
+    }
+    if (!selected) return;
     if (e.code === 'Space') { e.preventDefault(); fly.toggle(); }
     else if (e.key === 'Escape' && fly.active) fly.stop(true);
     else if (fly.active && e.key === 'ArrowRight') fly.seek(fly.d + fly.total * 0.02);
@@ -1149,6 +1172,12 @@ async function init() {
   onFlyState({ playing: false, active: false });
   const [records] = await Promise.all([store.getAllTracks().catch(() => []), mapLoaded]);
   bindMapEvents();
+  tools = initTools({
+    map, fly, profile, settings, saveSettings, toast, segmented, downloadFile, addTrack, isMobile,
+    showView: (name) => showView(name),
+    leaveSelection: () => { if (selected) deselect(); if (view === 'stats') showView('library'); },
+    setTrailsOverlay: (on) => { const c = $('#chk-trails'); if (c.checked !== on) c.click(); },
+  });
   for (const rec of records) {
     try { const t = buildTrack(rec); tracks.set(t.id, t); } catch (e) { console.warn('Skipping broken record', rec?.name, e); }
   }
@@ -1157,10 +1186,24 @@ async function init() {
   if (shown.length) fitTracks(shown, 3000);
   if (!(await store.isPersistent())) toast('Browser storage unavailable — hikes will not be saved between visits', true);
 
+  // Installable app + offline support
+  if ('serviceWorker' in navigator && (window.isSecureContext || location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Service worker not registered', e));
+  }
+  window.addEventListener('offline', () => toast('You’re offline — areas you’ve viewed before still show; search, routing and trails need a connection'));
+  window.addEventListener('online', () => toast('Back online'));
+  // Installed app opened with a GPX/KML file (file_handlers in the manifest)
+  if ('launchQueue' in window) {
+    window.launchQueue.setConsumer(async (params) => {
+      if (!params.files?.length) return;
+      importFiles(await Promise.all(params.files.map((h) => h.getFile())));
+    });
+  }
+
   // Dev/test hook: window.hike3d.importUrls(['GPX/a.gpx', ...])
   window.hike3d = {
     map, fly, tracks, select, setStatus, importFiles, restoreBackup, addPhotos, startRecording, finishRecording,
-    get selected() { return selected; }, get photos() { return selPhotos; }, get recorder() { return recorder; },
+    get selected() { return selected; }, get photos() { return selPhotos; }, get recorder() { return recorder; }, get tools() { return tools; },
     async importUrls(urls) {
       const files = await Promise.all(urls.map(async (u) => new File([await (await fetch(u)).text()], decodeURIComponent(u.split('/').pop()))));
       await importFiles(files);

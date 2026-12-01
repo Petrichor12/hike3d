@@ -323,3 +323,64 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid rgba(255,255,2
   .fly-options { right: 8px; width: min(270px, calc(100vw - 16px)); }
   .beat-card img { max-height: 32vh; }
 }
+
+/* ── Stage 4: search, tools, planner, trails, GPS ───── */
+.place-search { position: absolute; z-index: 7; top: 12px; left: 56px; width: min(320px, calc(100% - 330px)); min-width: 170px; display: flex; align-items: center; gap: 7px; background: rgba(21, 28, 25, .9); backdrop-filter: blur(10px); border: 1px solid var(--border); border-radius: 9px; padding: 0 10px; box-shadow: 0 6px 24px rgba(0,0,0,.3); }
+.place-search svg { width: 16px; height: 16px; color: var(--muted); }
+.place-search input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; padding: 8px 0; font-size: 13.5px; }
+.place-results { position: absolute; top: calc(100% + 6px); left: 0; right: 0; margin: 0; padding: 4px; list-style: none; background: rgba(21, 28, 25, .97); border: 1px solid var(--border); border-radius: 9px; box-shadow: 0 10px 30px rgba(0,0,0,.45); max-height: 60vh; overflow-y: auto; }
+.place-results li { padding: 7px 9px; border-radius: 6px; cursor: pointer; display: flex; flex-direction: column; }
+.place-results li b { font-weight: 600; font-size: 13.5px; }
+.place-results li span { font-size: 12px; color: var(--muted); }
+.place-results li.active, .place-results li:hover { background: var(--panel-3); }
+.place-results li.empty { color: var(--muted); cursor: default; font-size: 13px; }
+.place-results li.empty:hover { background: none; }
+
+.map-tools { position: absolute; z-index: 5; top: 56px; left: 12px; display: flex; flex-direction: column; gap: 6px; }
+.map-tool { background: rgba(21, 28, 25, .88); border: 1px solid var(--border); }
+.map-tool:hover { background: var(--panel-3); }
+.map-tool.active { background: var(--accent); color: #1b0d05; border-color: var(--accent); }
+#tool-record.active { background: #e5484d; color: #fff; border-color: #e5484d; }
+#tool-record svg .fill { color: #e5484d; }
+#tool-record.active svg .fill { color: #fff; }
+
+.hint-text { font-size: 12.5px; color: var(--muted); margin: -4px 0 12px; }
+.credit { font-size: 11px; color: var(--muted); margin-top: 16px; }
+.credit a { color: #a9cdf7; }
+.plan-stats { margin-top: 12px; }
+.plan-stats .stat.busy .v { opacity: .45; }
+.plan-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.plan-form { margin-bottom: 0; }
+
+.plan-pt { width: 22px; height: 22px; border-radius: 50%; background: #fff; color: #1b2420; border: 3px solid #e5484d; font: 700 11px/16px var(--font); text-align: center; cursor: grab; box-shadow: 0 1px 5px rgba(0,0,0,.45); user-select: none; }
+.plan-pt.first { background: #3ddc97; border-color: #fff; color: #0b2a1c; }
+.plan-pt.last { background: #e5484d; border-color: #fff; color: #fff; }
+.plan-pt:active { cursor: grabbing; }
+
+.trail-list { list-style: none; margin: 0; padding: 0; }
+.trail-item { display: flex; gap: 10px; align-items: center; padding: 8px 9px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
+.trail-item:hover, .trail-item.active { background: var(--panel-2); border-color: var(--border); }
+.trail-sym { width: 24px; height: 24px; flex: none; border-radius: 4px; background: #fff; object-fit: contain; }
+.trail-sym.none { background: var(--panel-3); }
+.trail-item .t-name { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trail-item .t-meta { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trail-item > div { min-width: 0; }
+.trail-detail { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 14px; }
+.trail-detail h3 { margin: 0 0 2px; font-size: 16px; display: flex; gap: 8px; align-items: center; }
+.trail-detail .sub { color: var(--muted); font-size: 12.5px; margin-bottom: 8px; }
+.trail-detail p { font-size: 13px; margin: 6px 0; }
+.trail-detail .links { display: flex; gap: 12px; font-size: 12.5px; margin: 8px 0 10px; }
+.trail-detail .links a { color: #a9cdf7; }
+.trail-detail .actions { margin-top: 4px; }
+
+.gps-bar { position: absolute; z-index: 8; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 14px; border-radius: 99px; background: rgba(14,19,17,.94); border: 1px solid #5a2a2c; box-shadow: 0 6px 24px rgba(0,0,0,.45); font-size: 13.5px; white-space: nowrap; max-width: calc(100% - 24px); }
+.gps-bar.recording .rec-dot { animation: rec-blink 1s steps(2, start) infinite; }
+.gps-bar.paused .rec-dot { background: #8c9e95; }
+.gps-bar .small { font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+
+@media (max-width: 800px) {
+  .place-search { left: 56px; width: calc(100% - 200px); }
+  .gps-bar { gap: 7px; font-size: 12.5px; padding-left: 10px; }
+  .gps-bar #gps-alt, .gps-bar #gps-status { display: none; }
+}
+#bottom.plan-mode .fly-bar { display: none; }

@@ -40,12 +40,20 @@
 - Pre-loading tiles before recording (fast recordings can show blurry tiles for a moment)
 - Background music for videos
 
-## Stage 4: discovery & planning (AllTrails / maps.me-like)
+## ✅ Stage 4: discovery & planning (done)
 
-- Place search (geocoding)
-- Clickable OpenStreetMap trails with names and info
-- Route planner: click to draw a route that snaps to trails, with a live elevation profile and GPX export
-- Phone use in the field: installable app (PWA), offline map caching, "you are here" GPS, recording new tracks
+- Place search (Photon geocoder) with search-as-you-type and coordinate input
+- Route planner: click/drag/remove points, segments snap to trails via BRouter (hiking profile), "any path" or straight lines; automatic straight-line fallback where no trail is near; live stats and profile; save as planned hike or export GPX
+- Marked trails in view from OpenStreetMap (Waymarked Trails API): list, click on map, details, save as planned hike (ways stitched into one line, terrain elevation)
+- GPS: "my location" control, and hike recording with crash-safe autosave, screen wake lock, pause/resume, saved as a completed hike
+- Installable app (web manifest, icons, opens GPX/KML files on desktop) with offline support: app files cached, viewed map tiles cached (capped)
+- Terrain elevation is now smoothed along the path (±75 m), so gain on steep slopes isn't inflated
+
+### Not done in Stage 4
+- **Download an area for offline use:** the free tile servers used here forbid bulk downloading. It needs a provider that allows it (e.g. MapTiler/Stadia with a key) or self-hosted map files (PMTiles).
+- **Unmarked paths in trail search:** Overpass (the OSM query service) was overloaded during development. Waymarked Trails only knows waymarked routes, so areas like Tengchong show none.
+- **Background GPS recording with the screen off:** browsers can't do this. It needs a native app wrapper (e.g. Capacitor).
+- **Turn-by-turn navigation and off-route alerts**
 
 ## Stage 5: hosting, accounts & sharing
 

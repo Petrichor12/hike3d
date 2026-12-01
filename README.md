@@ -1,6 +1,6 @@
 # Hike3D
 
-A browser-based hiking map: import your GPX (or KML/TCX/GeoJSON) tracks, keep track of which hikes you've completed, see them on 3D terrain (topo, satellite or street maps), check distance, elevation and grade, and fly through the route in 3D.
+A browser-based hiking map: import your GPX (or KML/TCX/GeoJSON) tracks, keep track of which hikes you've completed, find marked trails, plan new routes, record hikes with GPS, see everything on 3D terrain, and fly through a route in 3D. It installs as an app and keeps working offline for areas you've viewed.
 
 It's a plain static site (HTML + JavaScript modules, no build step), so the same folder you run locally can be uploaded to any static web host.
 
@@ -58,9 +58,32 @@ That serves the folder at http://localhost:8765 with caching off, so edits show 
   - Formats: 16:9, 9:16 (phone) or the window shape, rendered at up to 1920 px. Use 1× speed or slower so map tiles have time to load sharply.
   - **Stop & save** keeps what's recorded so far; **Discard** throws it away.
 
+- **Find places** (search box at the top of the map): type a peak, village, park or trail name, or coordinates like `25.13, 98.46`.
+- **Map tools** (buttons on the left of the map):
+  - **Plan a route:**
+    - Click the map to add points. Drag a point to move it; click it to remove it.
+    - New segments follow **Trails** (BRouter's hiking profile), **Any path** (shortest) or **Straight** lines. Where no trail is close to your point, it draws a straight line and tells you.
+    - Distance, gain/loss, estimated time and the elevation profile update as you go.
+    - **Save as planned hike** adds the route to your library; **Export GPX** downloads it.
+    - `Ctrl+Z` undoes, `Esc` closes the planner.
+  - **Find marked trails:**
+    - Lists the waymarked hiking routes in view (OpenStreetMap data via Waymarked Trails) and turns on the trail overlay.
+    - Click a trail in the list or on the map to see its length, difficulty and links, then **Save as planned hike**. Elevation comes from the terrain model.
+  - **Record a hike:**
+    - Records your GPS track while the page is open and keeps the screen on.
+    - Shows time, distance, altitude and GPS accuracy, and you can pause or resume.
+    - **Finish** saves it as a completed hike. If the page is closed or reloaded mid-hike, the recording is kept and offered again next time.
+    - Needs https (or localhost) and location permission. Phones stop GPS when the screen locks, so leave it on.
+  - **My location** (button above the zoom controls): shows where you are and follows you.
+- **Install & offline:**
+  - In Chrome/Edge use *Install app* in the address bar; on a phone use *Add to Home screen*.
+  - The app opens without a connection, and map tiles you've already viewed stay available offline (up to ~4,000 tiles).
+  - Search, routing and trail lookup need a connection.
+  - Once installed on a desktop, the app can open `.gpx` / `.kml` files directly.
+
 ## Deploying
 
-Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify Drop, Cloudflare Pages, GitHub Pages and so on. No server code is needed. Before real public traffic, see the tile-usage notes in [ROADMAP.md](ROADMAP.md).
+Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify Drop, Cloudflare Pages, GitHub Pages and so on. No server code is needed. Hosting must be **https** for GPS, installing and offline mode to work (all of those hosts are). When you change app files, bump `SHELL_CACHE` in `sw.js` so installed copies drop their old cache. Before real public traffic, see the tile-usage notes in [ROADMAP.md](ROADMAP.md).
 
 ## Project layout
 
@@ -83,6 +106,12 @@ Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify D
 | `js/colors.js` | Data colour ramps (elevation, steepness) |
 | `js/geo.js` | Distance, stats, resampling, heading smoothing, formatting |
 | `js/store.js` | IndexedDB persistence (hikes and photos) |
+| `js/tools.js` | Map tools wiring: place search, planner, trails, GPS recording |
+| `js/search.js` | Place search box (Photon geocoder) |
+| `js/planner.js` | Route planner (BRouter snapping, straight segments, draggable points) |
+| `js/trails.js` | Waymarked Trails API: routes in view, details, stitching ways into one line |
+| `js/gps.js` | GPS hike recorder with crash-safe autosave and screen wake lock |
+| `sw.js`, `manifest.webmanifest`, `icons/` | Installable app + offline cache |
 | `serve.py` | No-cache local dev server |
 
 ## Data sources
@@ -90,4 +119,8 @@ Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify D
 - Map engine: [MapLibre GL JS](https://maplibre.org) 5.24.0 (from the unpkg CDN)
 - Terrain: [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (Terrarium encoding, free, no key)
 - Basemaps: OpenTopoMap, Esri World Imagery, OpenStreetMap
-- Trail overlay: Waymarked Trails
+- Trail overlay and trail data: [Waymarked Trails](https://hiking.waymarkedtrails.org) (OpenStreetMap)
+- Place search: [Photon](https://photon.komoot.io) by Komoot (OpenStreetMap)
+- Routing: [BRouter](https://brouter.de) (OpenStreetMap)
+
+What leaves your browser: map tiles for the area you're viewing, the text you type into place search (to Photon), the points of a route you're planning (to BRouter), and the map area when listing trails (to Waymarked Trails). Your hikes, photos and GPS recordings stay in your browser unless you export them.
