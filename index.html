@@ -45,6 +45,17 @@
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" stroke-dasharray="3 2.6" /></svg> Planned <span class="n"></span>
           </button>
         </div>
+        <div class="list-bar">
+          <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
+          <select id="sel-list" title="Show one list of hikes"></select>
+          <button id="btn-list-rename" class="btn btn-ghost btn-icon list-act" title="Rename this list" hidden><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z" /></svg></button>
+          <button id="btn-list-delete" class="btn btn-ghost btn-icon list-act danger" title="Delete this list (the hikes stay)" hidden><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" /></svg></button>
+        </div>
+        <form id="new-list-form" class="new-list" hidden autocomplete="off">
+          <input name="name" maxlength="40" placeholder="New list name, e.g. Yunnan" />
+          <button type="submit" class="btn btn-primary btn-sm">Create</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-cancel>Cancel</button>
+        </form>
         <div class="lib-tools">
           <div class="search">
             <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
@@ -150,6 +161,16 @@
         <p id="d-desc" class="trk-desc"></p>
         <div id="d-links" class="trk-links"></div>
         <div id="d-tags" class="tags"></div>
+        <div class="hike-lists" id="d-lists">
+          <span class="hl-label">Lists</span>
+          <span id="d-list-chips" class="hl-chips"></span>
+          <select id="sel-add-list" class="add-list" title="Add this hike to a list"></select>
+        </div>
+        <form id="d-new-list" class="new-list" hidden autocomplete="off">
+          <input name="name" maxlength="40" placeholder="New list name" />
+          <button type="submit" class="btn btn-primary btn-sm">Add</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-cancel>Cancel</button>
+        </form>
         <div id="d-notes" class="notes"></div>
 
         <form id="edit-form" class="edit-form" hidden autocomplete="off">

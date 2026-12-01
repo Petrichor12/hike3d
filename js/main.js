@@ -44,7 +44,7 @@ const SETTINGS_KEY = 'hike3d.settings';
 const settings = {
   basemap: 'topo', terrain: true, exaggeration: 1.3, hillshade: true, trails: false, showAll: true,
   layersOpen: !isMobile(), routeColor: 'solid', sort: 'region', statusFilter: 'all',
-  osmTrails: true, camMode: 'follow', pace: 'even', stopPhotos: true, stopWaypoints: true, summitOrbit: true, videoFormat: 'landscape',
+  osmTrails: true, listFilter: '', customLists: [], camMode: 'follow', pace: 'even', stopPhotos: true, stopWaypoints: true, summitOrbit: true, videoFormat: 'landscape',
 };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}); } catch { /* ignore */ }
 const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* ignore */ } };
@@ -154,6 +154,7 @@ async function importFiles(fileList) {
         id: newId(), name: p.name, desc: p.desc, fileName: f.name, format,
         color: PALETTE[(tracks.size + added.length) % PALETTE.length], addedAt: Date.now(),
         gpx: format === 'gpx' && parsed.length === 1 ? text : null, points: p.points, waypoints: p.waypoints,
+        lists: settings.listFilter ? [settings.listFilter] : [],
       };
       if (!hasGpsElevation(p.points)) {
         try {
@@ -173,7 +174,7 @@ async function importFiles(fileList) {
   refreshLibrary();
   if (added.length) {
     const fromDem = added.filter((t) => t.eleSource === 'dem').length;
-    toast(`Imported ${added.length} hike${added.length > 1 ? 's' : ''}${skipped ? ` · ${skipped} already in library` : ''}${fromDem ? ` · elevation for ${fromDem} taken from terrain` : ''}`);
+    toast(`Imported ${added.length} hike${added.length > 1 ? 's' : ''}${settings.listFilter ? ` into \u201c${settings.listFilter}\u201d` : ''}${skipped ? ` · ${skipped} already in library` : ''}${fromDem ? ` · elevation for ${fromDem} taken from terrain` : ''}`);
   } else if (skipped) toast(`${skipped === 1 ? 'That hike is' : 'Those hikes are'} already in your library`);
   failed.forEach((m) => toast(`Couldn't read ${m}`, true));
   if (added.length === 1) select(added[0].id);
@@ -258,7 +259,8 @@ const libraryTracks = () => [...tracks.values()].filter((t) => !t.ephemeral);
 /** Hikes matching the search box (before the status filter) and after it. */
 function filteredTracks() {
   const q = $('#search').value.trim().toLowerCase();
-  const searched = libraryTracks().filter((t) => matchesSearch(t, q));
+  const inList = (t) => !settings.listFilter || t.lists.includes(settings.listFilter);
+  const searched = libraryTracks().filter((t) => inList(t) && matchesSearch(t, q));
   const shown = settings.statusFilter === 'all' ? searched : searched.filter((t) => t.status === settings.statusFilter);
   return { searched, shown: shown.sort(SORTERS[settings.sort] || SORTERS.region) };
 }
@@ -273,13 +275,15 @@ function refreshLibrary() {
 }
 
 function renderSummary() {
-  const all = libraryTracks();
+  renderListBar();
+  const everything = libraryTracks();
+  const all = settings.listFilter ? everything.filter((t) => t.lists.includes(settings.listFilter)) : everything;
   const done = all.filter((t) => t.status === 'completed');
   const dist = done.reduce((a, t) => a + t.stats.distance, 0);
   $('#lib-summary').innerHTML = all.length
-    ? `<b>${done.length}</b> of <b>${all.length}</b> hikes completed${done.length ? ` · <b>${fmtDist(dist)}</b> hiked` : ''}`
-    : '';
-  $('#lib-empty').hidden = all.length > 0;
+    ? `${settings.listFilter ? `<b>${esc(settings.listFilter)}</b>: ` : ''}<b>${done.length}</b> of <b>${all.length}</b> hikes completed${done.length ? ` · <b>${fmtDist(dist)}</b> hiked` : ''}`
+    : settings.listFilter ? `<b>${esc(settings.listFilter)}</b> is empty — hikes you import now go into it, or add hikes from their page.` : '';
+  $('#lib-empty').hidden = everything.length > 0;
 }
 
 function renderList() {
@@ -451,6 +455,7 @@ function renderDetail(t) {
   $('#d-preview-title').textContent = t.previewLabel || 'Not in your library';
   $('#d-preview-sub').textContent = preview ? 'Not saved yet \u2014 save it to track it, edit it or add photos' : '';
   for (const id of ['#status-box', '#btn-edit', '#btn-delete', '#d-photos']) $(id).hidden = preview;
+  renderHikeLists(t);
   $('#d-tags').innerHTML = t.tags.map((g) => `<button class="tag" data-tag="${esc(g)}" title="Show hikes tagged “${esc(g)}”">${esc(g)}</button>`).join('');
   $('#d-notes').textContent = t.notes || '';
 
@@ -850,6 +855,125 @@ function bindFlyControls() {
   $('#btn-rec-cancel').addEventListener('click', () => finishRecording(false));
   $('#btn-add-photos').addEventListener('click', () => $('#photo-input').click());
   $('#photo-input').addEventListener('change', (e) => { addPhotos([...e.target.files]); e.target.value = ''; });
+}
+
+/* ── Lists (collections of hikes, like trail-app lists) ── */
+const LIST_NEW = '__new_list__'; // value of the "New list…" option
+function allLists() {
+  const counts = new Map(settings.customLists.map((n) => [n, 0]));
+  for (const t of libraryTracks()) for (const n of t.lists) counts.set(n, (counts.get(n) || 0) + 1);
+  return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+function renderListBar() {
+  const lists = allLists();
+  if (settings.listFilter && !lists.some(([n]) => n === settings.listFilter)) settings.listFilter = '';
+  const sel = $('#sel-list');
+  sel.innerHTML = [`<option value="">All hikes (${libraryTracks().length})</option>`,
+    ...lists.map(([n, c]) => `<option value="${esc(n)}">${esc(n)} (${c})</option>`),
+    `<option value="${LIST_NEW}">＋ New list…</option>`].join('');
+  sel.value = settings.listFilter;
+  $('#btn-list-rename').hidden = $('#btn-list-delete').hidden = !settings.listFilter;
+}
+
+function setListFilter(name) {
+  settings.listFilter = name;
+  saveSettings();
+  refreshLibrary();
+}
+
+function createList(name) {
+  name = String(name || '').trim().slice(0, 40);
+  if (!name) return null;
+  if (!settings.customLists.includes(name)) { settings.customLists.push(name); saveSettings(); }
+  return name;
+}
+
+function addToList(t, name) {
+  if (!t || t.ephemeral || !name || t.lists.includes(name)) return;
+  createList(name);
+  updateTrack(t, { lists: [...t.lists, name] });
+  toast(`Added to “${name}”`);
+}
+
+function removeFromList(t, name) {
+  if (!t) return;
+  updateTrack(t, { lists: t.lists.filter((n) => n !== name) });
+}
+
+function renameList(from, to) {
+  to = createList(to);
+  if (!to || to === from) return;
+  for (const t of libraryTracks()) if (t.lists.includes(from)) updateTrack(t, { lists: [...new Set(t.lists.map((n) => (n === from ? to : n)))] });
+  settings.customLists = settings.customLists.filter((n) => n !== from);
+  if (settings.listFilter === from) settings.listFilter = to;
+  saveSettings();
+  refreshLibrary();
+}
+
+function deleteList(name) {
+  for (const t of libraryTracks()) if (t.lists.includes(name)) updateTrack(t, { lists: t.lists.filter((n) => n !== name) });
+  settings.customLists = settings.customLists.filter((n) => n !== name);
+  if (settings.listFilter === name) settings.listFilter = '';
+  saveSettings();
+  refreshLibrary();
+}
+
+function renderHikeLists(t) {
+  const box = $('#d-lists');
+  box.hidden = !!t.ephemeral;
+  $('#d-new-list').hidden = true;
+  if (t.ephemeral) return;
+  $('#d-list-chips').innerHTML = t.lists.map((n) => `<span class="list-chip"><button class="go" data-list="${esc(n)}" title="Show the “${esc(n)}” list">${esc(n)}</button><button class="x" data-remove="${esc(n)}" title="Remove from this list" aria-label="Remove from ${esc(n)}">×</button></span>`).join('');
+  const others = allLists().map(([n]) => n).filter((n) => !t.lists.includes(n));
+  $('#sel-add-list').innerHTML = ['<option value="">＋ Add to list…</option>', ...others.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`), `<option value="${LIST_NEW}">New list…</option>`].join('');
+}
+
+function bindLists() {
+  $('#sel-list').addEventListener('change', (e) => {
+    if (e.target.value === LIST_NEW) {
+      e.target.value = settings.listFilter;
+      $('#new-list-form').hidden = false;
+      $('#new-list-form').elements.name.focus();
+      return;
+    }
+    setListFilter(e.target.value);
+  });
+  $('#new-list-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = createList(e.target.elements.name.value);
+    e.target.reset();
+    e.target.hidden = true;
+    if (name) { setListFilter(name); toast(`List “${name}” created — hikes you import now go into it`); }
+  });
+  $('#btn-list-rename').addEventListener('click', () => {
+    const to = prompt('Rename list', settings.listFilter);
+    if (to) renameList(settings.listFilter, to);
+  });
+  $('#btn-list-delete').addEventListener('click', () => {
+    const name = settings.listFilter;
+    if (confirm(`Delete the list “${name}”?\n\nThe hikes themselves stay in your library.`)) { deleteList(name); toast(`List “${name}” deleted`); }
+  });
+  $('#sel-add-list').addEventListener('change', (e) => {
+    const v = e.target.value;
+    e.target.value = '';
+    if (v === LIST_NEW) { $('#d-new-list').hidden = false; $('#d-new-list').elements.name.focus(); }
+    else if (v) addToList(selected, v);
+  });
+  $('#d-new-list').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = createList(e.target.elements.name.value);
+    e.target.reset();
+    e.target.hidden = true;
+    if (name) addToList(selected, name);
+  });
+  for (const f of ['#new-list-form', '#d-new-list']) $(f).querySelector('[data-cancel]').addEventListener('click', () => { $(f).reset(); $(f).hidden = true; });
+  $('#d-list-chips').addEventListener('click', (e) => {
+    const go = e.target.closest('[data-list]')?.dataset.list;
+    const rm = e.target.closest('[data-remove]')?.dataset.remove;
+    if (rm) removeFromList(selected, rm);
+    else if (go) { deselect(); setListFilter(go); }
+  });
 }
 
 /* ── Previews: hikes opened without saving (OSM paths, trails, shared links) ── */
@@ -1470,6 +1594,7 @@ async function init() {
   bindUI();
   bindLayerPanel();
   bindFlyControls();
+  bindLists();
   if (embedMode) $('#layers').classList.add('collapsed'); // after bindLayerPanel, which restores the saved state
   onFlyState({ playing: false, active: false });
   const [records] = await Promise.all([store.getAllTracks().catch(() => []), mapLoaded]);
@@ -1510,6 +1635,7 @@ async function init() {
   // Dev/test hook: window.hike3d.importUrls(['GPX/a.gpx', ...])
   window.hike3d = {
     map, fly, tracks, select, setStatus, importFiles, restoreBackup, addPhotos, startRecording, finishRecording,
+    setListFilter, createList, addToList,
     get selected() { return selected; }, get photos() { return selPhotos; }, get recorder() { return recorder; }, get tools() { return tools; },
     buildShareLink, openFromLink, get sync() { return sync; },
     async importUrls(urls) {

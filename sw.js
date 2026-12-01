@@ -4,7 +4,7 @@
 //   still show offline. This is ordinary browser caching of viewed tiles — no bulk downloading.
 // - Search, routing and trail APIs: always live (not cached).
 
-const SHELL_CACHE = 'hike3d-shell-v7';
+const SHELL_CACHE = 'hike3d-shell-v8';
 const TILE_CACHE = 'hike3d-tiles-v1';
 const MAX_TILES = 4000;
 

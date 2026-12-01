@@ -12,7 +12,7 @@ export const STATUSES = {
 /** Fields persisted in IndexedDB and in backups. Everything else on a track is derived. */
 const FIELDS = [
   'id', 'name', 'title', 'region', 'desc', 'notes', 'tags', 'status', 'completedOn',
-  'fileName', 'format', 'color', 'addedAt', 'updatedAt', 'gpx', 'points', 'waypoints', 'eleSource', 'demEle', 'links',
+  'fileName', 'format', 'color', 'addedAt', 'updatedAt', 'gpx', 'points', 'waypoints', 'eleSource', 'demEle', 'links', 'lists',
 ];
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -40,6 +40,7 @@ export function normalizeRecord(rec) {
   r.desc = r.desc || '';
   r.notes = r.notes || '';
   r.tags = Array.isArray(r.tags) ? r.tags : [];
+  r.lists = Array.isArray(r.lists) ? r.lists.filter(Boolean) : [];
   r.waypoints = Array.isArray(r.waypoints) ? r.waypoints : [];
   if (!STATUSES[r.status]) {
     // A recording with timestamps was almost certainly hiked; a plain route is a plan.
