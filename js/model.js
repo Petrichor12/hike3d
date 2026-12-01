@@ -85,12 +85,32 @@ export const isLoop = (t) => t.stats.distance > 500 && haversine(t.points[0], t.
 export const displayName = (t) => (t.region ? `${t.region} - ${t.title}` : t.title);
 
 /* ── Backup ────────────────────────────────────────── */
-export function makeBackup(tracks) {
-  return JSON.stringify({ app: 'hike3d', version: 2, exportedAt: new Date().toISOString(), tracks: tracks.map(toRecord) });
+const blobToDataURL = (b) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(r.result);
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(b);
+});
+const dataURLToBlob = async (u) => (await fetch(u)).blob();
+
+/** Whole library as one JSON string. Photos are embedded as data URLs (they're already resized to ≤1600 px). */
+export async function makeBackup(tracks, photos = []) {
+  const ph = await Promise.all(photos.map(async (p) => ({ ...p, image: await blobToDataURL(p.image), thumb: await blobToDataURL(p.thumb) })));
+  return JSON.stringify({ app: 'hike3d', version: 3, exportedAt: new Date().toISOString(), tracks: tracks.map(toRecord), photos: ph });
 }
 
-export function parseBackup(text) {
+export async function parseBackup(text) {
   const j = JSON.parse(text);
   if (j?.app !== 'hike3d' || !Array.isArray(j.tracks)) throw new Error('not a Hike3D backup');
-  return j.tracks.filter((r) => r && r.id && Array.isArray(r.points) && r.points.length >= 2);
+  const records = j.tracks.filter((r) => r && r.id && Array.isArray(r.points) && r.points.length >= 2);
+  const photos = [];
+  for (const p of Array.isArray(j.photos) ? j.photos : []) {
+    if (!p?.id || !p.trackId || typeof p.image !== 'string') continue;
+    try {
+      photos.push({ ...p, image: await dataURLToBlob(p.image), thumb: await dataURLToBlob(p.thumb || p.image) });
+    } catch (e) {
+      console.warn('Skipping unreadable photo in backup', e);
+    }
+  }
+  return { records, photos };
 }

@@ -33,7 +33,7 @@ That serves the folder at http://localhost:8765 with caching off, so edits show 
   - Download as GPX, or delete.
 - **Stats** (sidebar footer): progress, totals for completed and still-to-do hikes, progress by region, distance by year, and records (longest, most climbing, highest).
 - **Backup / Restore** (sidebar footer):
-  - **Backup** downloads your whole library, including status, notes and tags, as one `.json` file. Do this now and then: hikes live only in this browser's storage.
+  - **Backup** downloads your whole library, including status, notes, tags and photos, as one `.json` file. Do this now and then: hikes live only in this browser's storage.
   - **Restore** (or dropping the file on the page) merges it back in, keeping whichever copy of each hike was edited most recently.
 - **Map layers** (top right):
   - Topo / Satellite / Streets.
@@ -42,9 +42,21 @@ That serves the folder at http://localhost:8765 with caching off, so edits show 
   - **Selected route colour**: Solid / Elevation / Steepness, with a legend.
 - **Elevation profile:** coloured by steepness class (legend top right). Hover to see the point on the map; click or drag to scrub.
 - **Flythrough:** press **Fly through in 3D** or ▶.
+  - **Camera** (bar under the map): Follow, Drone (high and wide), First person (low, looking ahead) or Orbit (circles the hiker). You can switch mid-flight.
+  - **Pace:** for recordings with timestamps, *As recorded* follows your real speed (slow on climbs, quick on easy stretches, breaks skipped), and a clock shows the time of day.
+  - **Pauses** (options button ⚙): holds at photos and waypoints with a caption card, and does a slow 360° orbit at the summit. Each can be switched off.
   - Drag to orbit, drag up/down to tilt, scroll to zoom, double-click to reset.
   - `Space` plays/pauses, `←`/`→` seek, `Esc` exits.
   - Speed goes from 0.25× to 8×.
+- **Photos** (hike page → *Add photos*, or drop images on an open hike):
+  - Placement: by the photo's GPS, else by its capture time if the hike is a timestamped recording, else at the flythrough marker. Scrub the profile and press *Move here* to re-place one.
+  - Each photo gets an optional caption.
+  - Photos are stored shrunk to 1600 px. iPhone HEIC files need exporting as JPEG first.
+- **Video** (● Video in the bar):
+  - Records the whole flythrough, from the intro to the final overview, as an MP4 (or WebM in browsers without MP4 recording).
+  - The video includes the title, distance/elevation, an elevation profile, photo cards and map attribution.
+  - Formats: 16:9, 9:16 (phone) or the window shape, rendered at up to 1920 px. Use 1× speed or slower so map tiles have time to load sharply.
+  - **Stop & save** keeps what's recorded so far; **Discard** throws it away.
 
 ## Deploying
 
@@ -59,7 +71,10 @@ Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify D
 | `js/main.js` | App wiring: library (filters, sorting, status, editing, backup), selection, UI and map events |
 | `js/model.js` | Hike record fields, defaults/migration, derived track, backup format |
 | `js/map.js` | MapLibre setup, basemaps, terrain, track layers, route colouring, and MapLibre 5.24 terrain workarounds |
-| `js/flythrough.js` | 3D follow camera along the route |
+| `js/flythrough.js` | Flythrough camera: modes, pauses ("beats"), recorded pace, gestures |
+| `js/photos.js` | EXIF reader (GPS + capture time), photo resizing, placing photos on a route |
+| `js/recorder.js` | Records map frames + overlay to a video with MediaRecorder |
+| `js/video-overlay.js` | Title, stats, profile, photo cards and attribution drawn into the video |
 | `js/profile.js` | Canvas elevation profile |
 | `js/stats-view.js` | Stats dashboard |
 | `js/formats.js` | KML / TCX / GeoJSON parsers and file-type detection |
@@ -67,7 +82,7 @@ Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify D
 | `js/dem.js` | Elevation lookup straight from terrain tiles |
 | `js/colors.js` | Data colour ramps (elevation, steepness) |
 | `js/geo.js` | Distance, stats, resampling, heading smoothing, formatting |
-| `js/store.js` | IndexedDB persistence |
+| `js/store.js` | IndexedDB persistence (hikes and photos) |
 | `serve.py` | No-cache local dev server |
 
 ## Data sources

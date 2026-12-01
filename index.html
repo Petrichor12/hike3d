@@ -129,6 +129,17 @@
             <svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" /></svg> Delete
           </button>
         </div>
+        <div class="photos" id="d-photos">
+          <div class="photos-head">
+            <h3>Photos <span class="muted" id="photo-count"></span></h3>
+            <button id="btn-add-photos" class="btn btn-ghost btn-sm" title="Add photos (JPEG with GPS works best)">
+              <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg> Add photos
+            </button>
+            <input id="photo-input" type="file" accept="image/*" multiple hidden />
+          </div>
+          <div class="photo-grid" id="photo-grid"></div>
+          <p class="photos-hint" id="photos-hint">Photos with GPS, or taken during a recorded hike, are placed on the route automatically. Others go where the flythrough marker is; scrub the profile and use <b>Move here</b> to re-place one.</p>
+        </div>
         <div id="d-waypoints" class="waypoints"></div>
       </section>
 
@@ -176,6 +187,15 @@
           <div class="route-legend" id="route-legend"></div>
         </div>
 
+        <div id="beat-card" class="beat-card" hidden>
+          <img id="beat-img" alt="" />
+          <div class="beat-text"><b id="beat-title"></b><span id="beat-sub"></span></div>
+        </div>
+        <div id="rec-bar" class="rec-bar" hidden>
+          <span class="rec-dot"></span><b>REC</b><span id="rec-time" class="mono">0:00</span>
+          <button id="btn-rec-stop" class="btn btn-sm btn-primary">Stop &amp; save</button>
+          <button id="btn-rec-cancel" class="btn btn-sm btn-ghost">Discard</button>
+        </div>
         <div id="map-tooltip" class="map-tooltip" hidden></div>
         <div id="fly-hint" class="fly-hint" hidden>Drag to orbit · scroll to zoom · <kbd>Space</kbd> play/pause · <kbd>Esc</kbd> exit</div>
       </div>
@@ -193,7 +213,19 @@
             <span id="ro-ele" class="mono"></span>
             <span id="ro-grade" class="mono muted"></span>
           </div>
+          <span id="ro-time" class="mono muted ro-time"></span>
           <div class="spacer"></div>
+          <label class="fly-select" title="Camera">
+            <svg viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z" /><circle cx="12" cy="13" r="3.5" /></svg>
+            <select id="sel-camera"></select>
+          </label>
+          <label class="fly-select" id="pace-wrap" title="Playback pace">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8" /><path d="M12 9v4l2.5 2.5M10 2h4" /></svg>
+            <select id="sel-pace">
+              <option value="even">Even pace</option>
+              <option value="recorded">As recorded</option>
+            </select>
+          </label>
           <label class="speed" title="Playback speed">
             <svg viewBox="0 0 24 24"><path d="M12 13l4-4M4.9 19a9 9 0 1 1 14.2 0" /></svg>
             <select id="sel-speed">
@@ -205,7 +237,22 @@
               <option value="8">8×</option>
             </select>
           </label>
+          <button id="btn-fly-options" class="btn btn-ghost btn-icon" title="Flythrough options" aria-expanded="false">
+            <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>
+          </button>
+          <button id="btn-record" class="btn btn-ghost btn-sm rec-btn" title="Record the flythrough as a video file">
+            <span class="rec-dot"></span> Video
+          </button>
           <button id="btn-exit-fly" class="btn btn-ghost btn-sm" hidden>Exit 3D view</button>
+          <div id="fly-options" class="panel fly-options" hidden>
+            <div class="fo-title">During the flythrough</div>
+            <label class="row"><input type="checkbox" id="chk-stop-photos" /> Pause at photos</label>
+            <label class="row"><input type="checkbox" id="chk-stop-wpts" /> Pause at waypoints</label>
+            <label class="row"><input type="checkbox" id="chk-summit" /> Orbit at the summit</label>
+            <div class="fo-title">Video</div>
+            <div class="seg seg-2" id="video-format-seg"></div>
+            <p class="fo-hint">Records the whole flythrough from the intro to the final overview, with title, stats and elevation profile. 1× speed or slower gives sharper map tiles.</p>
+          </div>
         </div>
         <div class="profile-wrap">
           <canvas id="profile"></canvas>

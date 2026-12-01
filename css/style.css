@@ -36,7 +36,7 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid rgba(255,255,2
 #sidebar { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 #main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 #map-wrap { position: relative; flex: 1; min-height: 0; }
-#map { position: absolute; inset: 0; }
+#map { position: absolute; inset: 0; background: #dfe7ec; } /* haze colour: far-off gaps at high tilt read as distance, not black */
 #bottom { height: var(--bottom-h); background: var(--panel); border-top: 1px solid var(--border); display: flex; flex-direction: column; }
 
 /* ── Buttons ────────────────────────────────────────── */
@@ -260,3 +260,66 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid rgba(255,255,2
 .records .r-name:hover { text-decoration: underline; }
 .st-empty { color: var(--muted); font-size: 13px; }
 .drop-card .small { font-size: 13px; margin-top: 6px; }
+
+/* ── Stage 3: flythrough bar ────────────────────────── */
+.fly-bar { position: relative; }
+.ro-time { font-size: 13px; margin-left: 4px; white-space: nowrap; }
+.fly-select { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+.fly-select select { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; cursor: pointer; }
+.fly-select select option { background: var(--panel-2); }
+.fly-select svg { width: 16px; height: 16px; }
+.rec-dot { width: 9px; height: 9px; border-radius: 50%; background: #e5484d; display: inline-block; flex: none; }
+.rec-btn:hover { border-color: #e5484d; }
+.fly-options { position: absolute; right: 12px; bottom: calc(100% + 8px); z-index: 30; width: 270px; padding: 12px 14px; display: flex; flex-direction: column; gap: 7px; font-size: 13px; }
+.fo-title { font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin-top: 4px; }
+.fo-title:first-child { margin-top: 0; }
+.fo-hint { font-size: 11.5px; color: var(--muted); margin: 2px 0 0; }
+.seg.seg-2 { grid-template-columns: repeat(3, 1fr); margin: 0; }
+
+/* Beat card (photo / waypoint / summit shown during the flythrough) */
+.beat-card { position: absolute; z-index: 6; left: 50%; top: 18px; transform: translateX(-50%); max-width: min(560px, calc(100% - 32px)); background: rgba(14, 19, 17, .9); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 10px 40px rgba(0,0,0,.5); overflow: hidden; animation: beat-in .3s ease-out; pointer-events: none; }
+.beat-card img { display: block; max-width: 100%; max-height: min(46vh, 380px); margin: 0 auto; }
+.beat-card img[hidden] { display: none; }
+.beat-text { padding: 9px 14px; display: flex; flex-direction: column; gap: 2px; text-align: center; }
+.beat-text b { font-size: 14px; }
+.beat-text span { font-size: 12.5px; color: var(--muted); }
+.beat-text span:empty, .beat-text b:empty { display: none; }
+@keyframes beat-in { from { opacity: 0; transform: translate(-50%, 8px); } }
+
+/* Recording */
+.rec-bar { position: absolute; z-index: 8; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 9px; padding: 7px 8px 7px 14px; border-radius: 99px; background: rgba(14,19,17,.92); border: 1px solid #5a2a2c; box-shadow: 0 6px 24px rgba(0,0,0,.45); font-size: 13px; white-space: nowrap; }
+.rec-bar .rec-dot { animation: rec-blink 1s steps(2, start) infinite; }
+@keyframes rec-blink { to { visibility: hidden; } }
+#map-wrap.recording { background: #050706; }
+#map-wrap.recording .layers, #map-wrap.recording .map-btn, #map-wrap.recording .fly-hint,
+#map-wrap.recording .maplibregl-ctrl-bottom-right, #map-wrap.recording .maplibregl-ctrl-bottom-left { display: none !important; }
+#map-wrap.recording #map { box-shadow: 0 0 0 1px #2a3631; }
+
+/* Photos on the hike page */
+.photos { margin-top: 18px; }
+.photos-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.photos-head h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 0; }
+.photo-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.photo-grid:empty { display: none; }
+.photo-item { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+.photo-item .thumb { position: relative; aspect-ratio: 4 / 3; background: #000; cursor: pointer; border: 0; padding: 0; display: block; width: 100%; }
+.photo-item .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-item .where { position: absolute; left: 5px; bottom: 5px; font-size: 10.5px; background: rgba(0,0,0,.65); color: #e7eee9; border-radius: 4px; padding: 1px 5px; }
+.photo-item .where.warn { color: #ffd3c3; }
+.photo-item input { background: transparent; border: 0; border-top: 1px solid var(--border); padding: 6px 8px; font-size: 12px; color: var(--text); outline: 0; min-width: 0; }
+.photo-item input:focus { background: var(--bg); }
+.photo-item .ph-actions { display: flex; border-top: 1px solid var(--border); }
+.photo-item .ph-actions button { flex: 1; background: none; border: 0; color: var(--muted); font-size: 11.5px; padding: 5px 0; cursor: pointer; }
+.photo-item .ph-actions button:hover { color: var(--text); background: var(--panel-3); }
+.photo-item .ph-actions button + button { border-left: 1px solid var(--border); }
+.photo-item .ph-actions .del:hover { color: var(--danger); }
+.photos-hint { font-size: 11.5px; color: var(--muted); margin: 8px 0 0; }
+.mk-photo { width: 30px; height: 30px; border-radius: 50%; border: 2px solid #fff; background: #222 center / cover no-repeat; box-shadow: 0 2px 6px rgba(0,0,0,.5); cursor: pointer; }
+.mk-photo:hover { transform: scale(1.15); }
+
+@media (max-width: 800px) {
+  .fly-select svg, #pace-wrap, .ro-time { display: none; }
+  .rec-btn { padding: 5px 8px; }
+  .fly-options { right: 8px; width: min(270px, calc(100vw - 16px)); }
+  .beat-card img { max-height: 32vh; }
+}

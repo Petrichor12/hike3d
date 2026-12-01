@@ -26,13 +26,19 @@
 - Bulk actions (select several hikes, tag or delete them together)
 - Trips: group hikes into a named trip with its own map and totals
 
-## Stage 3: cinematic flythrough
+## ✅ Stage 3: cinematic flythrough (done)
 
-- Camera modes: follow, high drone, first-person, slow orbit at the summit
-- Geotagged photos (EXIF) placed along the route, shown during the flythrough
-- Pause and caption at waypoints
-- **Export the flythrough as a video** (WebM/MP4) to share
-- Real-pace playback from GPX timestamps; sun position / time-of-day lighting
+- Camera modes: Follow, Drone, First person, Orbit, with smooth transitions (switchable mid-flight)
+- Summit moment: the flythrough holds at the highest point and orbits 360° while pulling back
+- Photos: add JPEGs to a hike, placed by EXIF GPS, by capture time on timestamped recordings, or by hand ("Move here"); captions; thumbnails on the map; included in backups
+- Pauses with caption cards at photos and GPX waypoints (each toggleable)
+- As-recorded pace for timestamped tracks (breaks skipped) with a time-of-day clock
+- **Video export:** MP4/WebM at up to 1080p, in 16:9, 9:16 or window shape, with title, stats, elevation profile, photo cards and map attribution drawn in
+
+### Not done in Stage 3
+- Sun position / time-of-day lighting. MapLibre can't cast real terrain shadows, and satellite imagery has its own baked-in shadows, so the result wouldn't look convincing.
+- Pre-loading tiles before recording (fast recordings can show blurry tiles for a moment)
+- Background music for videos
 
 ## Stage 4: discovery & planning (AllTrails / maps.me-like)
 

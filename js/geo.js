@@ -23,24 +23,25 @@ export function angleDiff(a, b) {
   return d === -180 ? 180 : d;
 }
 
-/** Fill missing elevations by linear interpolation over distance. Returns null if no elevation at all. */
-function filledElevations(points, dist) {
+/** Fill missing values of point field `idx` by linear interpolation over distance. Null if too few are present. */
+function filledField(points, dist, idx, minFrac) {
   const n = points.length;
-  const ele = new Float64Array(n);
+  const out = new Float64Array(n);
   const known = [];
-  for (let i = 0; i < n; i++) if (points[i][2] != null) known.push(i);
-  if (known.length < Math.max(2, n * 0.5)) return null;
+  for (let i = 0; i < n; i++) if (points[i][idx] != null) known.push(i);
+  if (known.length < Math.max(2, n * minFrac)) return null;
   let k = 0;
   for (let i = 0; i < n; i++) {
     while (k < known.length - 1 && known[k + 1] <= i) k++;
     const a = known[k], b = known[Math.min(k + 1, known.length - 1)];
-    if (i <= known[0]) ele[i] = points[known[0]][2];
-    else if (i >= known[known.length - 1]) ele[i] = points[known[known.length - 1]][2];
-    else if (a === b || dist[b] === dist[a]) ele[i] = points[a][2];
-    else ele[i] = points[a][2] + ((points[b][2] - points[a][2]) * (dist[i] - dist[a])) / (dist[b] - dist[a]);
+    if (i <= known[0]) out[i] = points[known[0]][idx];
+    else if (i >= known[known.length - 1]) out[i] = points[known[known.length - 1]][idx];
+    else if (a === b || dist[b] === dist[a]) out[i] = points[a][idx];
+    else out[i] = points[a][idx] + ((points[b][idx] - points[a][idx]) * (dist[i] - dist[a])) / (dist[b] - dist[a]);
   }
-  return ele;
+  return out;
 }
+const filledElevations = (points, dist) => filledField(points, dist, 2, 0.5);
 
 /** Distance-windowed moving average (only bites on dense, noisy GPS recordings). */
 function smoothByDistance(values, dist, halfWindow) {
@@ -115,7 +116,9 @@ export function resample(points, dist, maxSamples = 4000) {
   const m = Math.max(2, Math.min(maxSamples, Math.ceil(total / 2) + 1));
   const step = total / (m - 1) || 1;
   const ele0 = filledElevations(points, dist);
+  const time0 = filledField(points, dist, 3, 0.9);
   const lon = new Float64Array(m), lat = new Float64Array(m), ele = new Float64Array(m);
+  const times = time0 ? new Float64Array(m) : null;
   let j = 0;
   for (let k = 0; k < m; k++) {
     const d = Math.min(total, k * step);
@@ -125,10 +128,33 @@ export function resample(points, dist, maxSamples = 4000) {
     lon[k] = points[j][0] + (points[j + 1][0] - points[j][0]) * t;
     lat[k] = points[j][1] + (points[j + 1][1] - points[j][1]) * t;
     ele[k] = ele0 ? ele0[j] + (ele0[j + 1] - ele0[j]) * t : 0;
+    if (times) times[k] = time0[j] + (time0[j + 1] - time0[j]) * t;
   }
-  const rs = { lon, lat, ele, step, total, m, hasEle: !!ele0 };
+  const rs = { lon, lat, ele, times, step, total, m, hasEle: !!ele0 };
   rs.grade = grades(rs, 40);
+  if (times && times[m - 1] > times[0]) rs.pace = paceFactors(rs, 40);
   return rs;
+}
+
+/**
+ * Recorded speed around each sample relative to the hike's average moving speed (1 = average).
+ * Time spent slower than 0.3 m/s counts as a break and is skipped, so stops don't freeze the playback.
+ */
+function paceFactors(rs, halfWindow) {
+  const { times, step, m } = rs;
+  const maxDt = (step / 0.3) * 1000;
+  const cum = new Float64Array(m); // cumulative moving time (ms)
+  for (let k = 1; k < m; k++) cum[k] = cum[k - 1] + Math.min(Math.max(0, times[k] - times[k - 1]), maxDt);
+  const mean = rs.total / (cum[m - 1] / 1000 || 1);
+  const h = Math.max(1, Math.round(halfWindow / step));
+  const out = new Float32Array(m);
+  for (let k = 0; k < m; k++) {
+    const a = Math.max(0, k - h), b = Math.min(m - 1, k + h);
+    const dt = (cum[b] - cum[a]) / 1000;
+    const v = dt > 0 ? ((b - a) * step) / dt : mean;
+    out[k] = Math.min(3, Math.max(0.3, v / mean));
+  }
+  return out;
 }
 
 function grades(rs, halfWindow) {

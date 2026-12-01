@@ -14,7 +14,10 @@ import { sampleElevations } from './dem.js';
 import { GRADE_CLASSES, ELEVATION_RAMP, cssGradient } from './colors.js';
 import { statsHTML } from './stats-view.js';
 import { ElevationProfile } from './profile.js';
-import { Flythrough } from './flythrough.js';
+import { Flythrough, CAMERA_MODES } from './flythrough.js';
+import { readPhotoFile, locateOnTrack } from './photos.js';
+import { MapRecorder, recordingSupported } from './recorder.js';
+import { drawVideoOverlay } from './video-overlay.js';
 import * as store from './store.js';
 
 const $ = (s) => document.querySelector(s);
@@ -37,6 +40,7 @@ const SETTINGS_KEY = 'hike3d.settings';
 const settings = {
   basemap: 'topo', terrain: true, exaggeration: 1.3, hillshade: true, trails: false, showAll: true,
   layersOpen: !isMobile(), routeColor: 'solid', sort: 'region', statusFilter: 'all',
+  camMode: 'follow', pace: 'even', stopPhotos: true, stopWaypoints: true, summitOrbit: true, videoFormat: 'landscape',
 };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}); } catch { /* ignore */ }
 const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* ignore */ } };
@@ -62,8 +66,24 @@ new ResizeObserver(() => map.resize()).observe($('#map'));
 const fly = new Flythrough(map, {
   onProgress,
   onState: onFlyState,
-  onFinish: () => selected && zoomToTrack(selected, 2400),
+  onBeat,
+  onFinish: () => {
+    if (!selected) return;
+    zoomToTrack(selected, 2400);
+    if (recorder && !recState.finishing) {
+      recState.finishing = true;
+      setTimeout(() => finishRecording(true), 2400 + 1500); // keep the final overview in the video
+    }
+  },
 });
+fly.setMode(CAMERA_MODES[settings.camMode] ? settings.camMode : 'follow');
+fly.setPace(settings.pace);
+
+let selPhotos = []; // photos of the selected hike: { ...stored, url, thumbUrl, img, d, how, offRoute }
+let photoMarkers = [];
+let recorder = null;
+let recState = null;
+let videoBeat = null; // { beat, shownAt, hiddenAt } for overlay fades
 const profile = new ElevationProfile($('#profile'), {
   onHover: showHover,
   onSeek: (d) => fly.seek(d),
@@ -103,7 +123,12 @@ async function importFiles(fileList) {
   const added = [];
   let skipped = 0;
   const failed = [];
-  for (const f of [...fileList]) {
+  const images = [...fileList].filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
+  if (images.length) {
+    if (selected) addPhotos(images);
+    else toast('Open a hike first, then drop photos on it', true);
+  }
+  for (const f of [...fileList].filter((x) => !images.includes(x))) {
     let text;
     try { text = await f.text(); } catch (e) { failed.push(`${f.name} (${e.message})`); continue; }
     const format = detectFormat(f.name, text);
@@ -148,9 +173,15 @@ async function importFiles(fileList) {
 }
 
 async function restoreBackup(text, fileName = 'backup') {
-  let records;
-  try { records = parseBackup(text); } catch (e) { return toast(`Couldn't restore ${fileName} (${e.message})`, true); }
-  let restored = 0, kept = 0;
+  let records, photos;
+  try { ({ records, photos } = await parseBackup(text)); } catch (e) { return toast(`Couldn't restore ${fileName} (${e.message})`, true); }
+  let restored = 0, kept = 0, photosAdded = 0;
+  const havePhotos = new Set((await store.getAllPhotos().catch(() => [])).map((p) => p.id));
+  for (const p of photos) {
+    if (havePhotos.has(p.id)) continue;
+    await store.putPhoto(p).catch((e) => console.error(e));
+    photosAdded++;
+  }
   for (const rec of records) {
     const existing = tracks.get(rec.id);
     if (existing && (existing.updatedAt || 0) >= (rec.updatedAt || 0)) { kept++; continue; }
@@ -166,13 +197,13 @@ async function restoreBackup(text, fileName = 'backup') {
   }
   refreshLibrary();
   if (selected) select(selected.id, { zoom: false });
-  toast(`Restored ${restored} hike${restored === 1 ? '' : 's'}${kept ? ` · ${kept} already up to date` : ''}`);
+  toast(`Restored ${restored} hike${restored === 1 ? '' : 's'}${kept ? ` · ${kept} already up to date` : ''}${photosAdded ? ` · ${photosAdded} photo${photosAdded > 1 ? 's' : ''}` : ''}`);
   if (restored && !selected) fitTracks([...tracks.values()]);
 }
 
-function downloadFile(name, text, type) {
+function downloadFile(name, data, type) {
   const a = el('a');
-  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.href = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type }));
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -307,7 +338,9 @@ function renderStats() {
 function select(id, { zoom = true } = {}) {
   const t = tracks.get(id);
   if (!t) return;
+  if (recorder) finishRecording(true);
   fly.stop(false);
+  showBeatCard(null);
   selected = t;
   if (!t.rs) t.rs = resample(t.pts, t.dist);
 
@@ -336,19 +369,24 @@ function select(id, { zoom = true } = {}) {
   $('#bottom').hidden = false;
   profile.setData(t.rs);
   fly.load(t.rs);
+  $('#pace-wrap').hidden = !fly.canUseRecordedPace;
   $('#ro-total').textContent = km(t.rs.total);
   updateReadout(0);
   renderRouteLegend();
+  loadPhotos(t);
   if (isMobile()) $('#app').classList.add('sidebar-collapsed'); // show the map; details stay one tap away
   if (zoom) zoomToTrack(t);
 }
 
 function deselect() {
+  if (recorder) finishRecording(true);
   fly.unload();
   selected = null;
   setSelectedData(map, null);
   [startMarker, endMarker, hikerMarker, hoverMarker, ...wptMarkers].forEach((m) => m.remove());
   wptMarkers = [];
+  clearPhotos();
+  showBeatCard(null);
   profile.setData(null);
   closeEditForm();
   $('#bottom').hidden = true;
@@ -452,6 +490,331 @@ function submitEditForm(e) {
   toast('Saved');
 }
 
+/* ── Photos ───────────────────────────────────────── */
+function clearPhotos() {
+  for (const p of selPhotos) { URL.revokeObjectURL(p.url); URL.revokeObjectURL(p.thumbUrl); }
+  selPhotos = [];
+  photoMarkers.forEach((m) => m.remove());
+  photoMarkers = [];
+  $('#photo-grid').innerHTML = '';
+  $('#photo-count').textContent = '';
+}
+
+async function loadPhotos(t) {
+  clearPhotos();
+  let stored = [];
+  try { stored = await store.getPhotos(t.id); } catch (e) { console.error(e); }
+  if (selected !== t) return; // user moved on while loading
+  selPhotos = stored.map((p) => {
+    const url = URL.createObjectURL(p.image), thumbUrl = URL.createObjectURL(p.thumb);
+    const img = new Image();
+    img.src = url;
+    const loc = locateOnTrack(t.rs, p) || { d: 0, how: 'manual' };
+    return { ...p, url, thumbUrl, img, d: loc.d, how: loc.how, offRoute: loc.offRoute };
+  }).sort((a, b) => a.d - b.d);
+  renderPhotos();
+  rebuildBeats();
+}
+
+function renderPhotos() {
+  const grid = $('#photo-grid');
+  grid.innerHTML = '';
+  $('#photo-count').textContent = selPhotos.length ? `· ${selPhotos.length}` : '';
+  $('#photos-hint').hidden = selPhotos.length > 3;
+  for (const p of selPhotos) {
+    const where = p.how === 'gps' ? (p.offRoute > 250 ? `GPS · ${fmtDist(p.offRoute)} off route` : 'GPS') : p.how === 'time' ? 'by time' : 'placed by hand';
+    const item = el('div', 'photo-item', `
+      <button class="thumb" title="Show on the route"><img src="${p.thumbUrl}" alt="" loading="lazy" /><span class="where${p.offRoute > 250 ? ' warn' : ''}">${esc(where)} · ${fmtDist(p.d)}</span></button>
+      <input type="text" maxlength="140" placeholder="Add a caption…" value="${esc(p.caption || '')}" />
+      <div class="ph-actions"><button class="move" title="Put this photo where the flythrough marker is (scrub the profile first)">Move here</button><button class="del" title="Remove photo">Remove</button></div>`);
+    item.querySelector('.thumb').addEventListener('click', () => showPhoto(p));
+    item.querySelector('input').addEventListener('change', (e) => updatePhoto(p, { caption: e.target.value.trim() }));
+    item.querySelector('.move').addEventListener('click', () => updatePhoto(p, { source: 'manual', placedD: fly.d }, true));
+    item.querySelector('.del').addEventListener('click', () => removePhoto(p));
+    grid.appendChild(item);
+  }
+  photoMarkers.forEach((m) => m.remove());
+  photoMarkers = selPhotos.map((p) => {
+    const e = el('div', 'mk-photo');
+    e.style.backgroundImage = `url("${p.thumbUrl}")`;
+    e.title = p.caption || 'Photo';
+    e.addEventListener('click', (ev) => { ev.stopPropagation(); showPhoto(p); });
+    return new maplibregl.Marker({ element: e }).setLngLat(fly.posAt(p.d)).addTo(map);
+  });
+}
+
+const storedPhoto = (p) => {
+  const { url, thumbUrl, img, d, how, offRoute, ...rest } = p;
+  return rest;
+};
+
+async function updatePhoto(p, changes, relocate = false) {
+  Object.assign(p, changes);
+  await store.putPhoto(storedPhoto(p)).catch((e) => console.error(e));
+  if (relocate && selected) {
+    const loc = locateOnTrack(selected.rs, p);
+    if (loc) Object.assign(p, { d: loc.d, how: loc.how, offRoute: loc.offRoute });
+    selPhotos.sort((a, b) => a.d - b.d);
+    renderPhotos();
+    toast(`Photo moved to ${fmtDist(p.d)}`);
+  }
+  rebuildBeats();
+}
+
+async function removePhoto(p) {
+  await store.deletePhoto(p.id).catch((e) => console.error(e));
+  URL.revokeObjectURL(p.url);
+  URL.revokeObjectURL(p.thumbUrl);
+  selPhotos = selPhotos.filter((x) => x !== p);
+  renderPhotos();
+  rebuildBeats();
+}
+
+async function addPhotos(files) {
+  const t = selected;
+  if (!t || !files.length) return;
+  const counts = { gps: 0, time: 0, manual: 0 };
+  const failed = [];
+  for (const file of files) {
+    try {
+      const info = await readPhotoFile(file);
+      const photo = { id: newId(), trackId: t.id, caption: '', addedAt: Date.now(), ...info };
+      const loc = locateOnTrack(t.rs, photo);
+      if (loc) photo.source = loc.how;
+      else Object.assign(photo, { source: 'manual', placedD: fly.d });
+      counts[photo.source]++;
+      await store.putPhoto(photo);
+    } catch (e) {
+      failed.push(`${file.name}: ${e.message}`);
+    }
+  }
+  if (selected === t) await loadPhotos(t);
+  const added = counts.gps + counts.time + counts.manual;
+  if (added) {
+    const how = [counts.gps && `${counts.gps} by GPS`, counts.time && `${counts.time} by time`, counts.manual && `${counts.manual} at the marker (no GPS/time)`].filter(Boolean).join(', ');
+    toast(`Added ${added} photo${added > 1 ? 's' : ''} · placed ${how}`);
+  }
+  failed.forEach((m) => toast(`Couldn't add ${m}`, true));
+}
+
+function showPhoto(p) {
+  fly.seek(p.d);
+  if (!fly.active) map.easeTo({ center: fly.posAt(p.d), zoom: Math.max(map.getZoom(), 14.5), duration: 900 });
+  showBeatCard({ kind: 'photo', photo: p });
+  clearTimeout(showPhoto.timer);
+  showPhoto.timer = setTimeout(() => { if (!fly.hold) showBeatCard(null); }, 5000);
+}
+
+/* ── Beats: where the flythrough pauses ───────────── */
+function rebuildBeats() {
+  if (!selected?.rs) return;
+  const rs = selected.rs;
+  const beats = [];
+  if (settings.stopPhotos) for (const p of selPhotos) beats.push({ d: p.d, kind: 'photo', hold: 3.5, photo: p });
+  if (settings.stopWaypoints) {
+    for (const w of selected.waypoints) {
+      const loc = locateOnTrack(rs, { lat: w.lat, lon: w.lon });
+      if (loc && loc.offRoute < 200) beats.push({ d: loc.d, kind: 'waypoint', hold: 2.5, title: w.name || 'Waypoint', sub: w.desc || (w.ele != null ? fmtEle(w.ele) : '') });
+    }
+  }
+  if (settings.summitOrbit && rs.hasEle) {
+    let k = 0;
+    for (let i = 1; i < rs.m; i++) if (rs.ele[i] > rs.ele[k]) k = i;
+    const d = k * rs.step;
+    if (d > rs.total * 0.03 && d < rs.total * 0.97) beats.push({ d, kind: 'summit', hold: 7, title: 'Summit', sub: fmtEle(rs.ele[k]) });
+  }
+  fly.setBeats(beats);
+}
+
+function onBeat(beat) {
+  if (beat) videoBeat = { beat, shownAt: performance.now() };
+  else if (videoBeat) videoBeat.hiddenAt = performance.now();
+  showBeatCard(beat);
+}
+
+function showBeatCard(beat) {
+  const card = $('#beat-card');
+  if (!beat) { card.hidden = true; return; }
+  const img = $('#beat-img');
+  if (beat.kind === 'photo') {
+    img.src = beat.photo.url;
+    img.hidden = false;
+    $('#beat-title').textContent = beat.photo.caption || '';
+    $('#beat-sub').textContent = beat.photo.time ? new Date(beat.photo.time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
+  } else {
+    img.hidden = true;
+    img.removeAttribute('src');
+    $('#beat-title').textContent = (beat.kind === 'summit' ? '▲ ' : '') + beat.title;
+    $('#beat-sub').textContent = beat.sub || '';
+  }
+  card.hidden = false;
+  card.style.animation = 'none';
+  void card.offsetWidth; // restart the fade-in
+  card.style.animation = '';
+}
+
+/* ── Video recording ──────────────────────────────── */
+const fmtClock = (ms) => (ms == null ? null : new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
+const stripTags = (s) => String(s || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+
+function attributionText() {
+  const parts = [stripTags(BASEMAPS[settings.basemap]?.attribution)];
+  if (settings.trails) parts.push('Trails © Waymarked Trails');
+  if (settings.terrain || settings.hillshade) parts.push('Terrain: Mapzen / AWS Terrain Tiles');
+  return parts.join(' · ');
+}
+
+function videoBeatState() {
+  if (!videoBeat) return null;
+  const now = performance.now();
+  let alpha = Math.min(1, (now - videoBeat.shownAt) / 300);
+  if (videoBeat.hiddenAt) {
+    alpha = Math.min(alpha, 1 - (now - videoBeat.hiddenAt) / 300);
+    if (alpha <= 0) { videoBeat = null; return null; }
+  }
+  const b = videoBeat.beat;
+  return { kind: b.kind, title: b.kind === 'photo' ? b.photo.caption : b.title, sub: b.sub, img: b.photo?.img, alpha };
+}
+
+function drawOverlayNow(ctx, w, h, cssToPx) {
+  const t = recState?.track;
+  if (!t?.rs || !fly.rs) return;
+  const d = fly.rs ? fly.d : 0;
+  const pt = map.project(fly.posAt(d));
+  const s = t.stats;
+  drawVideoOverlay(ctx, w, h, cssToPx, {
+    title: t.title,
+    subtitle: [t.region, t.status === 'completed' && t.completedOn ? fmtDate(t.completedOn) : null, `${fmtDist(s.distance)}${s.gain != null ? ` · ↑ ${fmtEle(s.gain)}` : ''}`].filter(Boolean).join(' · '),
+    d,
+    total: t.rs.total,
+    ele: t.rs.hasEle ? fly.eleAt(d) : null,
+    clock: t.rs.times ? fmtClock(fly.timeAt(d)) : null,
+    rs: t.rs,
+    hiker: [pt.x, pt.y],
+    beat: videoBeatState(),
+    attribution: attributionText(),
+    brand: 'Hike3D',
+  });
+}
+
+function sizeMapForVideo(format) {
+  const wrap = $('#map-wrap'), mapEl = $('#map');
+  if (format === 'window') { mapEl.removeAttribute('style'); return; }
+  const a = format === 'portrait' ? 9 / 16 : 16 / 9;
+  const W = wrap.clientWidth - 24, H = wrap.clientHeight - 72; // leave room for the REC bar
+  const w = Math.min(W, H * a), h = w / a;
+  Object.assign(mapEl.style, {
+    left: `${(wrap.clientWidth - w) / 2}px`, top: `${Math.max(8, (wrap.clientHeight - 64 - h) / 2)}px`,
+    width: `${w}px`, height: `${h}px`, right: 'auto', bottom: 'auto',
+  });
+}
+
+async function startRecording() {
+  if (!selected || recorder) return;
+  if (!recordingSupported()) return toast('This browser can’t record video (try Chrome, Edge or Firefox)', true);
+  closeFlyOptions();
+  fly.stop(false);
+  showBeatCard(null);
+  if (isMobile()) $('#app').classList.add('sidebar-collapsed');
+  $('#map-wrap').classList.add('recording');
+  sizeMapForVideo(settings.videoFormat);
+  // Render at ≥1080p on the long side, even on low-DPI screens.
+  const mapEl = $('#map');
+  const longSide = Math.max(mapEl.clientWidth, mapEl.clientHeight);
+  map.setPixelRatio(Math.min(4, Math.max(devicePixelRatio, 1920 / longSide)));
+  map.resize();
+  await new Promise((r) => { map.once('idle', r); setTimeout(r, 4000); });
+  fly.seek(0);
+  recState = { track: selected, finishing: false };
+  videoBeat = null;
+  recorder = new MapRecorder(map, drawOverlayNow);
+  try {
+    recorder.start();
+  } catch (e) {
+    console.error(e);
+    recorder = null;
+    restoreAfterRecording();
+    return toast(`Couldn’t start recording (${e.message})`, true);
+  }
+  $('#rec-bar').hidden = false;
+  $('#btn-record').disabled = true;
+  recState.timer = setInterval(() => {
+    const s = Math.floor(recorder?.elapsed || 0);
+    $('#rec-time').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }, 250);
+  fly.play();
+}
+
+function restoreAfterRecording() {
+  $('#map-wrap').classList.remove('recording');
+  $('#map').removeAttribute('style');
+  $('#rec-bar').hidden = true;
+  $('#btn-record').disabled = false;
+  map.setPixelRatio(devicePixelRatio);
+  map.resize();
+}
+
+async function finishRecording(save) {
+  if (!recorder) return;
+  const rec = recorder, state = recState;
+  recorder = null;
+  clearInterval(state.timer);
+  if (fly.active) fly.stop(false);
+  let blob = null;
+  if (save) {
+    try { blob = await rec.stop(); } catch (e) { console.error(e); toast('Recording failed', true); }
+  } else rec.cancel();
+  restoreAfterRecording();
+  if (blob?.size) {
+    const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+    downloadFile(`${state.track.title} - Hike3D.${ext}`.replace(/[\\/:*?"<>|]/g, '_'), blob);
+    toast(`Video saved · ${(blob.size / 1e6).toFixed(1)} MB ${ext.toUpperCase()}`);
+  } else if (save) toast('No video was recorded', true);
+  else toast('Recording discarded');
+}
+
+/* ── Flythrough options popover ───────────────────── */
+function closeFlyOptions() {
+  $('#fly-options').hidden = true;
+  $('#btn-fly-options').setAttribute('aria-expanded', 'false');
+}
+
+function bindFlyControls() {
+  const cam = $('#sel-camera');
+  cam.innerHTML = Object.entries(CAMERA_MODES).map(([k, m]) => `<option value="${k}">${m.label}</option>`).join('');
+  cam.value = fly.mode;
+  cam.addEventListener('change', () => { settings.camMode = cam.value; saveSettings(); fly.setMode(cam.value); });
+  const pace = $('#sel-pace');
+  pace.value = settings.pace;
+  pace.addEventListener('change', () => { settings.pace = pace.value; saveSettings(); fly.setPace(pace.value); });
+
+  $('#btn-fly-options').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const panel = $('#fly-options');
+    panel.hidden = !panel.hidden;
+    $('#btn-fly-options').setAttribute('aria-expanded', String(!panel.hidden));
+  });
+  document.addEventListener('click', (e) => { if (!e.target.closest('#fly-options, #btn-fly-options')) closeFlyOptions(); });
+  const chk = (id, key) => {
+    const c = $(id);
+    c.checked = !!settings[key];
+    c.addEventListener('change', () => { settings[key] = c.checked; saveSettings(); rebuildBeats(); });
+  };
+  chk('#chk-stop-photos', 'stopPhotos');
+  chk('#chk-stop-wpts', 'stopWaypoints');
+  chk('#chk-summit', 'summitOrbit');
+  segmented($('#video-format-seg'), [['landscape', '16:9'], ['portrait', '9:16'], ['window', 'Window']], settings.videoFormat, (k) => {
+    settings.videoFormat = k;
+    saveSettings();
+  });
+
+  $('#btn-record').addEventListener('click', startRecording);
+  $('#btn-rec-stop').addEventListener('click', () => finishRecording(true));
+  $('#btn-rec-cancel').addEventListener('click', () => finishRecording(false));
+  $('#btn-add-photos').addEventListener('click', () => $('#photo-input').click());
+  $('#photo-input').addEventListener('change', (e) => { addPhotos([...e.target.files]); e.target.value = ''; });
+}
+
 /* ── Camera helpers ───────────────────────────────── */
 function zoomToTrack(t, duration = 1800) {
   flyToBounds(map, t.bounds, { pitch: 52, duration, padding: mapPadding() });
@@ -513,6 +876,7 @@ function updateReadout(d) {
     $('#ro-ele').textContent = '';
     $('#ro-grade').textContent = '';
   }
+  $('#ro-time').textContent = selected.rs.times ? fmtClock(fly.rs ? fly.timeAt(d) : selected.rs.times[0]) : '';
 }
 
 let layersBeforeFly = null;
@@ -670,10 +1034,12 @@ function bindUI() {
     e.target.value = '';
     if (f) restoreBackup(await f.text(), f.name);
   });
-  $('#btn-backup').addEventListener('click', () => {
+  $('#btn-backup').addEventListener('click', async () => {
     if (!tracks.size) return toast('Nothing to back up yet');
-    downloadFile(`hike3d-backup-${todayIso()}.json`, makeBackup([...tracks.values()]), 'application/json');
-    toast(`Backup of ${tracks.size} hikes downloaded`);
+    const photos = await store.getAllPhotos().catch(() => []);
+    const json = await makeBackup([...tracks.values()], photos);
+    downloadFile(`hike3d-backup-${todayIso()}.json`, json, 'application/json');
+    toast(`Backup downloaded · ${tracks.size} hikes${photos.length ? `, ${photos.length} photos` : ''} · ${(json.length / 1e6).toFixed(1)} MB`);
   });
   $('#btn-stats').addEventListener('click', () => { if (selected) deselect(); showView(view === 'stats' ? 'library' : 'stats'); });
   $('#btn-stats-back').addEventListener('click', () => showView('library'));
@@ -779,6 +1145,7 @@ function toast(msg, isError = false) {
 async function init() {
   bindUI();
   bindLayerPanel();
+  bindFlyControls();
   onFlyState({ playing: false, active: false });
   const [records] = await Promise.all([store.getAllTracks().catch(() => []), mapLoaded]);
   bindMapEvents();
@@ -792,7 +1159,8 @@ async function init() {
 
   // Dev/test hook: window.hike3d.importUrls(['GPX/a.gpx', ...])
   window.hike3d = {
-    map, fly, tracks, select, setStatus, importFiles, restoreBackup, get selected() { return selected; },
+    map, fly, tracks, select, setStatus, importFiles, restoreBackup, addPhotos, startRecording, finishRecording,
+    get selected() { return selected; }, get photos() { return selPhotos; }, get recorder() { return recorder; },
     async importUrls(urls) {
       const files = await Promise.all(urls.map(async (u) => new File([await (await fetch(u)).text()], decodeURIComponent(u.split('/').pop()))));
       await importFiles(files);
