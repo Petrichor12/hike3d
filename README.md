@@ -126,7 +126,7 @@ Options you can append with `&`:
 
 Sign in with your email and your hikes, notes, tags, completed dates and photos stay the same on every device (computer, phone, installed app). It's optional: without it, everything stays in the browser as before.
 
-It runs on a free [Supabase](https://supabase.com) project that you own. Setup takes about 5 minutes:
+It runs on a free [Supabase](https://supabase.com) project that you own. **This copy is already set up** (project `hike3d`, Central EU); the steps below are for setting up your own:
 
 1. **Create the project:** sign up at supabase.com (free plan), then **New project**. Name it e.g. `hike3d` and pick a region near you. Supabase can generate the database password for you, since the app never needs it.
 2. **Create the tables:** **SQL Editor** → **New query** → paste the contents of [`supabase/schema.sql`](supabase/schema.sql) → **Run**.
@@ -135,9 +135,7 @@ It runs on a free [Supabase](https://supabase.com) project that you own. Setup t
 3. **Allow sign-in links back to the app:** **Authentication → URL Configuration**:
    - *Site URL*: `https://petrichor12.github.io/hike3d/`
    - *Redirect URLs*: add `https://petrichor12.github.io/hike3d/` and `http://localhost:8765/`
-4. **Sign-in codes (recommended):** **Authentication → Email Templates → Magic Link**. Add a line such as `Or enter this code in Hike3D: {{ .Token }}`.
-   - That lets you sign in on a phone, or in the installed app, by typing the code.
-   - Otherwise the link has to be opened in the same browser that asked for it.
+4. **Sign-in codes (optional):** Supabase's built-in email only contains a sign-in *link*, which must be opened in the same browser that asked for it. To also get a code you can type (handy for an installed app on iPhone), set up custom SMTP under **Authentication → Emails**, then add `{{ .Token }}` to the *Magic link or OTP* template.
 5. **Connect the app:** **Project Settings → API**. Copy the *Project URL* and the *anon public* key into [`config.js`](config.js), then commit and push.
    - Both values are meant to be public: the security rules from step 2 protect the data.
 

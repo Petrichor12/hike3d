@@ -38,6 +38,10 @@ create trigger hikes_touch before insert or update on public.hikes for each row 
 drop trigger if exists photos_touch on public.photos;
 create trigger photos_touch before insert or update on public.photos for each row execute function public.touch_updated_at();
 
+-- ── API access: only signed-in users reach these tables (newer projects don't grant this automatically) ──
+revoke all on public.hikes, public.photos from anon;
+grant select, insert, update, delete on public.hikes, public.photos to authenticated;
+
 -- ── Row Level Security: each user sees and changes only their own rows ──
 alter table public.hikes  enable row level security;
 alter table public.photos enable row level security;
