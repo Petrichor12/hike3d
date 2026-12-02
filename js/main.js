@@ -2,9 +2,9 @@
 /* global maplibregl */
 import { toGPX } from './gpx.js';
 import { parseTrackFile, detectFormat } from './formats.js';
-import { resample, bounds, difficulty, fmtDist, fmtEle, fmtDuration } from './geo.js';
+import { resample, bounds, difficulty, fmtDist, fmtEle, fmtDuration, angleDiff } from './geo.js';
 import {
-  OSM_TRAIL_LAYERS, ViewToggleControl, createMap, BASEMAPS, setBasemap, setLayerVisible, setTerrain, setTracksData, setSelectedData,
+  OSM_TRAIL_LAYERS, ViewToggleControl, createMap, BASEMAPS, setBasemap, hillshadeOn, setLayerVisible, setExaggeration, setTracksData, setSelectedData,
   routeGradient, flyToBounds,
 } from './map.js';
 import {
@@ -14,7 +14,8 @@ import { sampleElevations } from './dem.js';
 import { GRADE_CLASSES, ELEVATION_RAMP, cssGradient } from './colors.js';
 import { statsHTML } from './stats-view.js';
 import { ElevationProfile } from './profile.js';
-import { Flythrough, CAMERA_MODES } from './flythrough.js';
+import { Flythrough, CAMERA_MODES, easeInOut } from './flythrough.js';
+import { FrameRenderer, smoothRenderSupported } from './frame-renderer.js';
 import { readPhotoFile, locateOnTrack } from './photos.js';
 import { MapRecorder, recordingSupported } from './recorder.js';
 import { drawVideoOverlay } from './video-overlay.js';
@@ -42,9 +43,9 @@ const fmtDate = (iso) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString(u
 /* ── Settings ─────────────────────────────────────── */
 const SETTINGS_KEY = 'hike3d.settings';
 const settings = {
-  basemap: 'topo', terrain: true, exaggeration: 1.3, hillshade: true, trails: false, showAll: true,
+  basemap: 'topo', exaggeration: 1.3, hillshade: true, trails: false, showAll: true,
   layersOpen: !isMobile(), routeColor: 'solid', sort: 'region', statusFilter: 'all',
-  osmTrails: true, listFilter: '', customLists: [], camMode: 'follow', pace: 'even', stopPhotos: true, stopWaypoints: true, summitOrbit: true, videoFormat: 'landscape',
+  osmTrails: true, listFilter: '', customLists: [], camMode: 'follow', pace: 'even', stopPhotos: true, stopWaypoints: true, summitOrbit: true, videoFormat: 'landscape', smoothVideo: true,
 };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}); } catch { /* ignore */ }
 const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* ignore */ } };
@@ -90,6 +91,8 @@ let photoMarkers = [];
 let recorder = null;
 let recState = null;
 let videoBeat = null; // { beat, shownAt, hiddenAt } for overlay fades
+let videoClock = null; // ms of video rendered so far while rendering frame by frame (else real time is used)
+const videoNow = () => videoClock ?? performance.now();
 let tools = null; // map tools (search, planner, trails, GPS) — set up in init()
 const profile = new ElevationProfile($('#profile'), {
   onHover: showHover,
@@ -345,11 +348,12 @@ function setHoverFeature(t) {
   if (hoverFid != null) set(hoverFid, true);
 }
 
+let mapTracks = []; // the hikes currently drawn on the map (lines + trailhead pins)
 function updateMapTracks() {
   if (!map.getSource('tracks')) return;
   // An embedded hike shows only itself, never the visitor's own library.
-  const visible = settings.showAll && !embedMode ? filteredTracks().shown.filter((t) => t !== selected) : [];
-  setTracksData(map, visible);
+  mapTracks = settings.showAll && !embedMode ? filteredTracks().shown.filter((t) => t !== selected) : [];
+  setTracksData(map, mapTracks);
 }
 
 function showView(name) {
@@ -407,8 +411,13 @@ function select(id, { zoom = true } = {}) {
   updateReadout(0);
   renderRouteLegend();
   loadPhotos(t);
-  if (isMobile()) $('#app').classList.add('sidebar-collapsed'); // show the map; details stay one tap away
+  // Phones: show the map, details stay one tap away. Desktop: open the details even if the sidebar was hidden.
+  setSidebar(!isMobile());
   if (zoom) zoomToTrack(t);
+}
+
+function setSidebar(open) {
+  $('#app').classList.toggle('sidebar-collapsed', !open);
 }
 
 function deselect() {
@@ -433,6 +442,7 @@ function deselect() {
 function renderDetail(t) {
   const s = t.stats;
   const done = t.status === 'completed';
+  const preview = !!t.ephemeral;
   $('#d-region').textContent = t.region;
   $('#d-name').textContent = t.title;
   const diff = difficulty(s);
@@ -450,7 +460,6 @@ function renderDetail(t) {
   $('#d-desc').textContent = t.desc || '';
   $('#d-desc').hidden = !t.desc;
   $('#d-links').innerHTML = (t.links || []).filter((l) => /^https?:\/\//.test(l.url)).map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`).join('');
-  const preview = !!t.ephemeral;
   $('#d-preview').hidden = !preview;
   $('#d-preview-title').textContent = t.previewLabel || 'Not in your library';
   $('#d-preview-sub').textContent = preview ? 'Not saved yet \u2014 save it to track it, edit it or add photos' : '';
@@ -669,8 +678,8 @@ function rebuildBeats() {
 }
 
 function onBeat(beat) {
-  if (beat) videoBeat = { beat, shownAt: performance.now() };
-  else if (videoBeat) videoBeat.hiddenAt = performance.now();
+  if (beat) videoBeat = { beat, shownAt: videoNow() };
+  else if (videoBeat) videoBeat.hiddenAt = videoNow();
   showBeatCard(beat);
 }
 
@@ -702,13 +711,13 @@ const stripTags = (s) => String(s || '').replace(/<[^>]+>/g, '').replace(/\s+/g,
 function attributionText() {
   const parts = [stripTags(BASEMAPS[settings.basemap]?.attribution)];
   if (settings.trails) parts.push('Trails © Waymarked Trails');
-  if (settings.terrain || settings.hillshade) parts.push('Terrain: Mapzen / AWS Terrain Tiles');
+  parts.push('Terrain: Mapzen / AWS Terrain Tiles'); // 3D terrain is on whenever the view is tilted
   return parts.join(' · ');
 }
 
 function videoBeatState() {
   if (!videoBeat) return null;
-  const now = performance.now();
+  const now = videoNow();
   let alpha = Math.min(1, (now - videoBeat.shownAt) / 300);
   if (videoBeat.hiddenAt) {
     alpha = Math.min(alpha, 1 - (now - videoBeat.hiddenAt) / 300);
@@ -753,7 +762,8 @@ function sizeMapForVideo(format) {
 
 async function startRecording() {
   if (!selected || recorder) return;
-  if (!recordingSupported()) return toast('This browser can’t record video (try Chrome, Edge or Firefox)', true);
+  const smooth = settings.smoothVideo && smoothRenderSupported();
+  if (!smooth && !recordingSupported()) return toast('This browser can’t record video (try Chrome, Edge or Firefox)', true);
   closeFlyOptions();
   fly.stop(false);
   showBeatCard(null);
@@ -767,8 +777,9 @@ async function startRecording() {
   map.resize();
   await new Promise((r) => { map.once('idle', r); setTimeout(r, 4000); });
   fly.seek(0);
-  recState = { track: selected, finishing: false };
+  recState = { track: selected, finishing: false, smooth };
   videoBeat = null;
+  if (smooth) return renderSmoothVideo();
   recorder = new MapRecorder(map, drawOverlayNow);
   try {
     recorder.start();
@@ -778,6 +789,7 @@ async function startRecording() {
     restoreAfterRecording();
     return toast(`Couldn’t start recording (${e.message})`, true);
   }
+  $('#rec-label').textContent = 'REC';
   $('#rec-bar').hidden = false;
   $('#btn-record').disabled = true;
   recState.timer = setInterval(() => {
@@ -785,6 +797,98 @@ async function startRecording() {
     $('#rec-time').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   }, 250);
   fly.play();
+}
+
+/* Frame-by-frame video: the app drives the camera itself, one exact 1/30 s step per frame — the intro glide,
+   the flythrough, then the pull-back to the whole route — so the video is smooth however slowly frames draw. */
+const lerp = (a, b, t) => a + (b - a) * t;
+function cameraNow() {
+  const c = map.getCenter();
+  const p = map.getPadding();
+  const cam = { center: [c.lng, c.lat], zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing(), padding: { top: p.top, bottom: p.bottom, left: p.left, right: p.right } };
+  const e = map.getTerrain() ? map.queryTerrainElevation(c) : null;
+  if (e != null) cam.elevation = e;
+  return cam;
+}
+function lerpCamera(a, b, t) {
+  const pad = (k) => lerp(a.padding?.[k] ?? 0, b.padding?.[k] ?? 0, t);
+  const cam = {
+    center: [lerp(a.center[0], b.center[0], t), lerp(a.center[1], b.center[1], t)],
+    zoom: lerp(a.zoom, b.zoom, t),
+    pitch: lerp(a.pitch, b.pitch, t),
+    bearing: a.bearing + angleDiff(a.bearing, b.bearing) * t,
+    padding: { top: pad('top'), bottom: pad('bottom'), left: pad('left'), right: pad('right') },
+  };
+  if (a.elevation != null && b.elevation != null) cam.elevation = lerp(a.elevation, b.elevation, t);
+  return cam;
+}
+/** The closing shot: the whole route, tilted, like zoomToTrack. */
+function overviewCamera(t) {
+  const padding = { top: 70, bottom: 60, left: 70, right: 70 };
+  const cam = map.cameraForBounds(t.bounds, { padding, bearing: map.getBearing() });
+  if (!cam) return null;
+  const c = maplibregl.LngLat.convert(cam.center);
+  return { center: [c.lng, c.lat], zoom: Math.min(16, cam.zoom - (52 / 85) * 0.7), pitch: 52, bearing: map.getBearing(), padding: { top: 0, bottom: 0, left: 0, right: 0 } };
+}
+
+async function renderSmoothVideo() {
+  const state = recState;
+  const r = new FrameRenderer(map, drawOverlayNow);
+  try {
+    await r.start();
+  } catch (e) {
+    console.error(e);
+    restoreAfterRecording();
+    toast(`Smooth render isn’t available here (${e.message}) — recording live instead`, true);
+    settings.smoothVideo = false; // fall back for the rest of this session
+    $('#chk-smooth-video').checked = false;
+    return startRecording();
+  }
+  recorder = r;
+  state.rendering = true;
+  $('#rec-label').textContent = 'RENDERING';
+  $('#rec-time').textContent = '0%';
+  $('#rec-bar').hidden = false;
+  $('#btn-record').disabled = true;
+
+  const fps = r.fps;
+  let phase = 0; // 0 intro, 1 flythrough, 2 finale — for the progress readout
+  const shoot = async () => {
+    videoClock = (r.frames * 1000) / fps;
+    await r.frame();
+    if (r.frames % 5 === 0) {
+      const pct = phase === 0 ? 0 : phase === 1 ? 94 * (fly.d / fly.total) : 96;
+      $('#rec-time').textContent = `${Math.floor(pct)}% · ${Math.floor(r.elapsed / 60)}:${String(Math.floor(r.elapsed % 60)).padStart(2, '0')}`;
+    }
+  };
+  const glide = async (from, to, seconds) => {
+    const n = Math.round(seconds * fps);
+    for (let i = 1; i <= n && !state.request; i++) {
+      map.jumpTo(lerpCamera(from, to, easeInOut(i / n)));
+      await shoot();
+    }
+  };
+
+  try {
+    for (let i = 0; i < fps * 0.6 && !state.request; i++) await shoot(); // a moment on the overview first
+    fly.beginManual();
+    await glide(cameraNow(), fly.introCamera(), 2.6);
+    phase = 1;
+    while (!state.request && fly.stepManual(1 / fps)) await shoot();
+    phase = 2;
+    fly.endManual();
+    const end = overviewCamera(state.track);
+    if (end && !state.request) await glide(cameraNow(), end, 2.4);
+    for (let i = 0; i < fps * 1.5 && !state.request; i++) await shoot(); // hold the overview
+  } catch (e) {
+    console.error(e);
+    toast(`Rendering failed (${e.message})`, true);
+    state.request = 'cancel';
+  }
+  if (fly.active) fly.endManual();
+  state.rendering = false;
+  videoClock = null;
+  finishRecording(state.request !== 'cancel');
 }
 
 function restoreAfterRecording() {
@@ -798,7 +902,10 @@ function restoreAfterRecording() {
 
 async function finishRecording(save) {
   if (!recorder) return;
-  const rec = recorder, state = recState;
+  const state = recState;
+  // Frame-by-frame render in progress: let the loop stop after the current frame, then it calls back here.
+  if (state.rendering) { state.request = save ? 'save' : 'cancel'; return; }
+  const rec = recorder;
   recorder = null;
   clearInterval(state.timer);
   if (fly.active) fly.stop(false);
@@ -845,6 +952,10 @@ function bindFlyControls() {
   chk('#chk-stop-photos', 'stopPhotos');
   chk('#chk-stop-wpts', 'stopWaypoints');
   chk('#chk-summit', 'summitOrbit');
+  const smoothChk = $('#chk-smooth-video');
+  $('#smooth-video-row').hidden = !smoothRenderSupported();
+  smoothChk.checked = !!settings.smoothVideo;
+  smoothChk.addEventListener('change', () => { settings.smoothVideo = smoothChk.checked; saveSettings(); });
   segmented($('#video-format-seg'), [['landscape', '16:9'], ['portrait', '9:16'], ['window', 'Window']], settings.videoFormat, (k) => {
     settings.videoFormat = k;
     saveSettings();
@@ -1297,69 +1408,99 @@ function nearestDistance(t, lngLat) {
 }
 
 /* ── Map interactions ─────────────────────────────── */
-function bindTrackLayer(layer, tip) {
-  map.on('mousemove', layer, (e) => {
-    if (fly.active || tools?.active) return;
-    const t = tracks.get(e.features[0].properties.id);
-    if (!t) return;
-    map.getCanvas().style.cursor = 'pointer';
-    setHoverFeature(t);
-    $$('.trk.hover').forEach((n) => n.classList.remove('hover'));
-    document.querySelector(`.trk[data-id="${t.id}"]`)?.classList.add('hover');
-    const status = t.status === 'completed' ? `✓ Completed${t.completedOn ? ` ${fmtDate(t.completedOn)}` : ''}` : 'Planned';
-    tip.innerHTML = `<b>${esc(t.title)}</b> <span class="muted">· ${fmtDist(t.stats.distance)} · ${esc(status)}</span>`;
-    tip.style.left = `${e.point.x}px`;
-    tip.style.top = `${e.point.y}px`;
-    tip.hidden = false;
-  });
-  map.on('mouseleave', layer, () => {
-    map.getCanvas().style.cursor = '';
-    setHoverFeature(null);
-    $$('.trk.hover').forEach((n) => n.classList.remove('hover'));
-    tip.hidden = true;
-  });
-  map.on('click', layer, (e) => {
-    if (fly.active || tools?.active) return;
-    const hitSel = map.queryRenderedFeatures(e.point, { layers: ['sel-hit'] }).length;
-    if (!hitSel) select(e.features[0].properties.id);
-  });
+/**
+ * The hike whose trailhead pin is under the pointer. MapLibre hit-tests circle layers at sea level, so with 3D
+ * terrain its hover area sits below the drawn pin (far off in high mountains). With terrain on, test against
+ * where each pin is actually drawn instead.
+ */
+function startPinAt(pt) {
+  if (!map.getTerrain()) {
+    const f = map.queryRenderedFeatures(pt, { layers: ['starts'] })[0];
+    return f ? tracks.get(f.properties.id) : null;
+  }
+  const z = map.getZoom();
+  if (z >= 12.5) return null; // pins fade out by zoom 13
+  const reach = 5 + 2 * Math.min(1, Math.max(0, (z - 3) / 7)) + 2 + 3; // radius (as in the layer) + stroke + slack
+  let best = null, bestD = reach * reach;
+  for (const t of mapTracks) {
+    const ll = [t.points[0][0], t.points[0][1]];
+    if (map.transform.isLocationOccluded?.(new maplibregl.LngLat(...ll))) continue; // far side of the globe
+    const p = map.project(ll);
+    const d = (p.x - pt.x) ** 2 + (p.y - pt.y) ** 2;
+    if (d < bestD) { bestD = d; best = t; }
+  }
+  return best;
 }
 
+// One hover/click handler for everything you can point at, most specific first. (Separate per-layer
+// mouseleave handlers used to undo each other's cursor and tooltip where layers overlap.)
 function bindMapEvents() {
   const tip = $('#map-tooltip');
-  for (const layer of ['tracks-hit', 'starts']) bindTrackLayer(layer, tip);
+  const canvas = map.getCanvas();
+  const query = (pt, layer) => (map.getLayer(layer) ? map.queryRenderedFeatures(pt, { layers: [layer] }) : []);
 
-  const overOwnHike = (pt) => map.queryRenderedFeatures(pt, { layers: ['tracks-hit', 'starts', 'sel-hit'] }).length > 0;
-  map.on('mousemove', 'osm-paths-hit', (e) => {
-    if (fly.active || tools?.active === 'plan' || overOwnHike(e.point)) return;
-    const info = pathAt(map, e.point);
-    if (!info) return;
-    map.getCanvas().style.cursor = 'pointer';
-    const kind = info.cls === 'track' ? 'Track' : info.sub === 'steps' ? 'Steps' : 'Path';
-    tip.innerHTML = `<b>${esc(info.name || 'Unnamed path')}</b> <span class="muted">\u00b7 ${kind} \u00b7 click to open</span>`;
-    tip.style.left = `${e.point.x}px`;
-    tip.style.top = `${e.point.y}px`;
-    tip.hidden = false;
-  });
-  map.on('mouseleave', 'osm-paths-hit', () => { map.getCanvas().style.cursor = ''; tip.hidden = true; });
-  map.on('click', 'osm-paths-hit', (e) => {
-    if (fly.active || tools?.active === 'plan' || overOwnHike(e.point)) return;
+  const hitAt = (pt) => {
+    if (fly.active) return null;
+    if (selected && query(pt, 'sel-hit').length) return { kind: 'route' }; // the open hike: scrub along it
+    if (!tools?.active) {
+      const t = startPinAt(pt) || tracks.get(query(pt, 'tracks-hit')[0]?.properties.id);
+      if (t) return { kind: 'hike', t };
+    }
+    if (tools?.active !== 'plan' && query(pt, 'osm-paths-hit').length) {
+      const info = pathAt(map, pt);
+      if (info) return { kind: 'path', info };
+    }
+    return null;
+  };
+
+  let over = null; // what the pointer was over on the last move
+  const leave = () => {
+    if (!over) return;
+    if (over === 'route') showHover(null);
+    if (over === 'hike') { setHoverFeature(null); $$('.trk.hover').forEach((n) => n.classList.remove('hover')); }
+    canvas.style.cursor = '';
     tip.hidden = true;
-    openPath(pathAt(map, e.point), { returnTo: tools?.active === 'trails' ? 'trails' : null });
-  });
+    over = null;
+  };
+  const showTip = (html, pt) => {
+    tip.innerHTML = html;
+    tip.style.left = `${pt.x}px`;
+    tip.style.top = `${pt.y}px`;
+    tip.hidden = false;
+  };
 
-  map.on('mousemove', 'sel-hit', (e) => {
-    if (!selected || fly.active) return;
-    map.getCanvas().style.cursor = 'pointer';
-    showHover(nearestDistance(selected, e.lngLat));
+  map.on('mousemove', (e) => {
+    const hit = hitAt(e.point);
+    if (!hit || hit.kind !== over) leave();
+    if (!hit) return;
+    over = hit.kind;
+    canvas.style.cursor = 'pointer';
+    if (hit.kind === 'route') {
+      showHover(nearestDistance(selected, e.lngLat));
+    } else if (hit.kind === 'hike') {
+      const { t } = hit;
+      setHoverFeature(t);
+      $$('.trk.hover').forEach((n) => n.classList.remove('hover'));
+      document.querySelector(`.trk[data-id="${t.id}"]`)?.classList.add('hover');
+      const status = t.status === 'completed' ? `✓ Completed${t.completedOn ? ` ${fmtDate(t.completedOn)}` : ''}` : 'Planned';
+      showTip(`<b>${esc(t.title)}</b> <span class="muted">· ${fmtDist(t.stats.distance)} · ${esc(status)}</span>`, e.point);
+    } else {
+      const { info } = hit;
+      const kind = info.cls === 'track' ? 'Track' : info.sub === 'steps' ? 'Steps' : 'Path';
+      showTip(`<b>${esc(info.name || 'Unnamed path')}</b> <span class="muted">· ${kind} · click to open</span>`, e.point);
+    }
   });
-  map.on('mouseleave', 'sel-hit', () => {
-    map.getCanvas().style.cursor = '';
-    showHover(null);
-  });
-  map.on('click', 'sel-hit', (e) => {
-    if (!selected || fly.active) return;
-    fly.seek(nearestDistance(selected, e.lngLat)); // sets the flythrough start point
+  map.on('mouseout', leave);
+
+  map.on('click', (e) => {
+    const hit = hitAt(e.point);
+    if (!hit) return;
+    if (hit.kind === 'route') fly.seek(nearestDistance(selected, e.lngLat)); // sets the flythrough start point
+    else if (hit.kind === 'hike') select(hit.t.id);
+    else {
+      leave();
+      openPath(hit.info, { returnTo: tools?.active === 'trails' ? 'trails' : null });
+    }
   });
 }
 
@@ -1379,6 +1520,7 @@ function bindLayerPanel() {
   segmented($('#basemap-seg'), Object.entries(BASEMAPS).map(([k, b]) => [k, b.label]), settings.basemap, (key) => {
     settings.basemap = key;
     setBasemap(map, key);
+    setLayerVisible(map, 'hillshade', hillshadeOn(settings));
     saveSettings();
   });
   segmented($('#routecolor-seg'), [['solid', 'Solid'], ['elevation', 'Elevation'], ['grade', 'Steepness']], settings.routeColor, (key) => {
@@ -1394,12 +1536,10 @@ function bindLayerPanel() {
     c.checked = !!settings[key];
     c.addEventListener('change', () => { settings[key] = c.checked; apply(c.checked); saveSettings(); });
   };
-  chk('#chk-terrain', 'terrain', (on) => { setTerrain(map, on, settings.exaggeration); $('#exag-row').hidden = !on; });
-  chk('#chk-hillshade', 'hillshade', (on) => setLayerVisible(map, 'hillshade', on));
+  chk('#chk-hillshade', 'hillshade', () => setLayerVisible(map, 'hillshade', hillshadeOn(settings)));
   chk('#chk-trails', 'trails', (on) => setLayerVisible(map, 'trails', on));
   chk('#chk-osm', 'osmTrails', (on) => OSM_TRAIL_LAYERS.forEach((id) => setLayerVisible(map, id, on)));
   chk('#chk-all', 'showAll', () => updateMapTracks());
-  $('#exag-row').hidden = !settings.terrain;
 
   const rng = $('#rng-exag'), out = $('#out-exag');
   rng.value = settings.exaggeration;
@@ -1407,7 +1547,7 @@ function bindLayerPanel() {
   rng.addEventListener('input', () => {
     settings.exaggeration = parseFloat(rng.value);
     out.textContent = `${settings.exaggeration.toFixed(1)}×`;
-    if (settings.terrain) setTerrain(map, true, settings.exaggeration);
+    setExaggeration(map, settings.exaggeration);
     saveSettings();
   });
 
@@ -1458,7 +1598,14 @@ function bindUI() {
     const { shown } = filteredTracks();
     if (shown.length) fitTracks(shown, 1600);
   });
-  $('#btn-sidebar').addEventListener('click', () => $('#app').classList.toggle('sidebar-collapsed'));
+  // Close a hike and stay on the map exactly as it is: no zooming out, no library list (the sidebar hides; it
+  // reopens on the library).
+  $('#btn-close-hike').addEventListener('click', () => {
+    deselect();
+    setSidebar(false);
+  });
+  $('#btn-sidebar').addEventListener('click', () => setSidebar($('#app').classList.contains('sidebar-collapsed')));
+  $('#btn-hide-sidebar').addEventListener('click', () => setSidebar(false));
 
   // Hike page: status, date, tags, edit, elevation source
   for (const b of $$('#status-seg button')) b.addEventListener('click', () => selected && setStatus(selected.id, b.dataset.status));

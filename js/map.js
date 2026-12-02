@@ -13,6 +13,10 @@ export const BASEMAPS = {
     label: 'Satellite',
     tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
     maxzoom: 19,
+    // Load imagery one zoom level deeper than the 256 px default: sharp on high-DPI screens and in the
+    // foreground of tilted 3D views (topo/streets keep 256 so their labels stay readable).
+    tileSize: 128,
+    hillshade: false, // the photo has real shadows; extra hillshade only greys it out
     attribution: 'Imagery © Esri, Maxar, Earthstar Geographics, and the GIS User Community',
   },
   streets: {
@@ -38,7 +42,7 @@ export function createMap(container, settings) {
   const sources = {};
   const layers = [{ id: 'bg', type: 'background', paint: { 'background-color': '#d9dfd3' } }];
   for (const [key, bm] of Object.entries(BASEMAPS)) {
-    sources[`bm-${key}`] = { type: 'raster', tiles: bm.tiles, tileSize: 256, maxzoom: bm.maxzoom, attribution: bm.attribution };
+    sources[`bm-${key}`] = { type: 'raster', tiles: bm.tiles, tileSize: bm.tileSize || 256, maxzoom: bm.maxzoom, attribution: bm.attribution };
     layers.push({ id: `bm-${key}`, type: 'raster', source: `bm-${key}`, layout: { visibility: settings.basemap === key ? 'visible' : 'none' } });
   }
   sources.dem = DEM;
@@ -55,7 +59,7 @@ export function createMap(container, settings) {
     id: 'hillshade',
     type: 'hillshade',
     source: 'dem-hs',
-    layout: { visibility: settings.hillshade ? 'visible' : 'none' },
+    layout: { visibility: hillshadeOn(settings) ? 'visible' : 'none' },
     paint: { 'hillshade-shadow-color': '#3d3423', 'hillshade-highlight-color': '#ffffff', 'hillshade-exaggeration': 0.3 },
   });
   layers.push({ id: 'trails', type: 'raster', source: 'trails', layout: { visibility: settings.trails ? 'visible' : 'none' }, paint: { 'raster-opacity': 0.9 } });
@@ -70,7 +74,6 @@ export function createMap(container, settings) {
       glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
       sources,
       layers,
-      terrain: settings.terrain ? { source: 'dem', exaggeration: settings.exaggeration } : undefined,
     },
     center: [20, 30],
     zoom: 1.6,
@@ -82,6 +85,8 @@ export function createMap(container, settings) {
   map.on('styleimagemissing', (e) => { if (e.id === 'peak') map.addImage('peak', peakIcon(), { pixelRatio: 2 }); });
 
   patchTerrainEaseElevation(map);
+  keepMarkersOnTerrain(map);
+  autoTerrain(map, settings.exaggeration);
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
   map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
@@ -186,9 +191,10 @@ function patchTerrainEaseElevation(map) {
   // Second 5.24.x quirk: jumpTo() looks the centre elevation up with the *fractional* target zoom, and
   // terrain.getElevationForLngLatZoom() returns 0 for fractional zooms — so jumpTo({zoom: 14.7}) in the
   // mountains drops the camera underground. Supply the elevation using the integer tile zoom instead.
+  // (Always supplied when a zoom is given, so jumps never rely on the render loop to fix the elevation up.)
   const jump = map.jumpTo;
   map.jumpTo = function (options = {}, eventData) {
-    if (this.terrain && options.zoom != null && !('elevation' in options) && !Number.isInteger(+options.zoom)) {
+    if (this.terrain && options.zoom != null && !('elevation' in options)) {
       const center = options.center ? maplibregl.LngLat.convert(options.center) : this.getCenter();
       const elevation = this.terrain.getElevationForLngLatZoom(center, Math.floor(+options.zoom));
       if (Number.isFinite(elevation)) options = { ...options, elevation };
@@ -196,16 +202,112 @@ function patchTerrainEaseElevation(map) {
     return jump.call(this, options, eventData);
   };
 
-  // Third: easeTo/flyTo set _elevationFreeze and only clear it for freezeElevation eases, so afterwards the
-  // render loop never re-syncs the centre elevation as finer DEM tiles arrive. Release it once movement ends
-  // (unless the flythrough is holding it to apply its own smoothed elevation).
-  map.on('moveend', () => {
-    if (map._elevationFreeze && !map.isEasing() && !map.__holdElevation) map._elevationFreeze = false;
+  // Third: the centre elevation has to follow the ground once the camera stops (easeTo/flyTo also leave
+  // _elevationFreeze on, so it would never re-sync as finer DEM tiles arrive). But MapLibre's render loop
+  // re-syncs it by moving the camera up/down to the new height, so the whole view lurches — right after
+  // letting go of a drag, the point you grabbed jumps away from the cursor ("the map goes the wrong way").
+  // Instead keep the camera where it is and move the centre along the line of sight down to the ground, with
+  // the zoom that matches the new distance — the view doesn't move at all. (MapLibre's
+  // transform.recalculateZoomAndCenter is meant for this, but with the globe projection it only updates
+  // internal sub-transforms in 5.24, and calculateCameraOptionsFromCameraLngLatAltRotation returns NaN.)
+  // Also when sharper terrain tiles arrive. Skipped while the flythrough holds its own smoothed elevation.
+  const C = 40075016.686; // Earth's circumference, m
+  const settle = () => {
+    const terrain = map.terrain;
+    if (!terrain || map.__holdElevation || !map.getCenterClampedToGround?.()) return;
+    map._elevationFreeze = false;
+    const tr = map.transform;
+    const camAlt = (tr._mercatorTransform || tr).getCameraAltitude?.();
+    if (!Number.isFinite(camAlt)) return;
+    const cam = tr.getCameraLngLat();
+    const p = (map.getPitch() * Math.PI) / 180, b = (map.getBearing() * Math.PI) / 180;
+    // Centre and zoom for a centre at `alt` metres on the line of sight from the fixed camera.
+    const solve = (alt) => {
+      const dz = camAlt - alt, dh = dz * Math.tan(p);
+      const lat = cam.lat + (dh * Math.cos(b)) / 111320;
+      const lng = cam.lng + (dh * Math.sin(b)) / (111320 * Math.cos((cam.lat * Math.PI) / 180));
+      return { lng, lat, zoom: Math.log2((tr.cameraToCenterDistance * C * Math.cos((lat * Math.PI) / 180)) / ((dz / Math.cos(p)) * 512)) };
+    };
+    const groundAt = (lng, lat) => terrain.getElevationForLngLatZoom(new maplibregl.LngLat(lng, lat), tr.tileZoom);
+    // Where the line of sight meets the ground: start from the terrain under the middle of the view, refine.
+    const loc = tr.screenPointToLocation(tr.centerPoint, terrain);
+    let alt = loc ? groundAt(loc.lng, loc.lat) : groundAt(tr.center.lng, tr.center.lat);
+    for (let i = 0; i < 3 && Number.isFinite(alt); i++) {
+      const s = solve(alt), g = groundAt(s.lng, s.lat);
+      if (Math.abs(g - alt) < 1) break;
+      alt = g;
+    }
+    if (!Number.isFinite(alt) || Math.abs(alt - tr.elevation) < 2 || alt >= camAlt - 10) return;
+    // Apply only the change between "solved at the old height" and "at the new height" (cancels approximation error).
+    const from = solve(tr.elevation), to = solve(alt), c = map.getCenter();
+    map.jumpTo({ center: [c.lng + to.lng - from.lng, c.lat + to.lat - from.lat], zoom: map.getZoom() + to.zoom - from.zoom, elevation: alt });
+  };
+  map.on('moveend', () => { if (!map.isEasing()) settle(); });
+  map.on('data', (e) => { if (e.sourceId === 'dem' && e.tile && !map.isMoving()) settle(); });
+  // And keep the render loop from doing its own camera-moving re-sync while the camera is still (it can run
+  // before the moveend above, e.g. as a drag's inertia ends): report the elevation as frozen then. During
+  // moves MapLibre's own logic is unchanged.
+  let frozen = !!map._elevationFreeze;
+  Object.defineProperty(map, '_elevationFreeze', {
+    configurable: true,
+    get() { return frozen || (!!map.terrain && !map.isMoving()); },
+    set(v) { frozen = !!v; },
   });
+}
+
+/**
+ * Markers (start/finish pins, hiker, photos, planner points…) are placed at the terrain height under them,
+ * but MapLibre only re-places them on 'move' events. In 3D the view keeps shifting after a move ends without
+ * another 'move': the centre elevation is re-synced in the render loop as finer terrain tiles arrive, the
+ * projection settles a frame after a jump in steep terrain, and terrain switches on/off with the tilt. Pins
+ * then float off the route. So re-place every marker on each redraw while the camera isn't moving (moves are
+ * handled by MapLibre itself; the map only redraws while something changes, so this is cheap).
+ */
+function keepMarkersOnTerrain(map) {
+  const markers = new Set();
+  const P = maplibregl.Marker.prototype;
+  const addTo = P.addTo, remove = P.remove;
+  // (MapLibre's addTo() calls remove() first, so register after it.)
+  P.addTo = function (m) { const r = addTo.call(this, m); markers.add(this); return r; };
+  P.remove = function () { markers.delete(this); return remove.call(this); };
+  const refresh = () => { for (const m of markers) if (m._map === map) m.setLngLat(m.getLngLat()); };
+  map.on('render', () => { if (!map.isMoving()) refresh(); });
+  map.on('moveend', refresh);
+  map.on('terrain', refresh);
+}
+
+/* ── 3D terrain follows the tilt ─────────────────── */
+// No on/off switch: terrain is on whenever the map is tilted (2D/3D button, Ctrl+drag or right-drag, two-finger
+// drag, a hike's 3D overview, the flythrough) and off again once the map is back to flat 2D.
+const FLAT_PITCH = 1; // degrees
+
+function autoTerrain(map, exaggeration) {
+  map.__exaggeration = exaggeration;
+  const sync = () => {
+    if (map.getPitch() > FLAT_PITCH || map.__holdElevation) ensureTerrain(map);
+    else if (map.getTerrain() && !map.isMoving()) map.setTerrain(null);
+  };
+  map.on('pitchstart', () => ensureTerrain(map)); // before the camera starts tilting, so nothing jumps mid-move
+  map.on('pitch', sync);
+  map.on('moveend', sync);
+  map.once('load', sync);
+}
+
+/** Turn 3D terrain on now (no-op if it already is). */
+export function ensureTerrain(map) {
+  if (map.getTerrain() || !map.getSource('dem')) return;
+  map.setTerrain({ source: 'dem', exaggeration: map.__exaggeration ?? 1 });
+}
+
+/** How much mountain heights are stretched in 3D; applies now if the map is tilted, otherwise next time it is. */
+export function setExaggeration(map, exaggeration) {
+  map.__exaggeration = exaggeration;
+  if (map.getTerrain()) map.setTerrain({ source: 'dem', exaggeration });
 }
 
 /** While held, MapLibre won't overwrite the centre elevation we pass to jumpTo (used by the flythrough). */
 export function holdTerrainElevation(map, on) {
+  if (on) ensureTerrain(map);
   map.__holdElevation = on;
   if (on) map._elevationFreeze = true;
   else if (!map.isEasing()) map._elevationFreeze = false;
@@ -284,6 +386,7 @@ export class ViewToggleControl {
     this.btn.addEventListener('click', () => {
       this.onBefore?.();
       const flat = map.getPitch() < 5;
+      if (flat) ensureTerrain(map);
       map.easeTo(flat ? { pitch: 55, duration: 900 } : { pitch: 0, bearing: 0, duration: 900 });
     });
     this._update = () => {
@@ -310,11 +413,12 @@ export class ViewToggleControl {
 export function setBasemap(map, key) {
   for (const k of Object.keys(BASEMAPS)) map.setLayoutProperty(`bm-${k}`, 'visibility', k === key ? 'visible' : 'none');
 }
+/** Hillshade is drawn when switched on, except over basemaps that don't want it (satellite). */
+export function hillshadeOn(settings) {
+  return !!settings.hillshade && BASEMAPS[settings.basemap]?.hillshade !== false;
+}
 export function setLayerVisible(map, id, on) {
   map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
-}
-export function setTerrain(map, on, exaggeration) {
-  map.setTerrain(on ? { source: 'dem', exaggeration } : null);
 }
 
 export function solidGradient(color) {

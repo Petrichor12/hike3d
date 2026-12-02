@@ -7,7 +7,24 @@ import { smoothHeadings, angleDiff } from './geo.js';
 import { holdTerrainElevation } from './map.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const easeInOut = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+export const easeInOut = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+
+/** Centred moving average, run twice (a triangular kernel). The window shrinks at the ends so they stay put. */
+function smoothSeries(arr, half) {
+  let src = Float64Array.from(arr);
+  const n = src.length;
+  for (let pass = 0; pass < 2; pass++) {
+    const cs = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) cs[i + 1] = cs[i] + src[i];
+    const out = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const h = Math.min(half, i, n - 1 - i);
+      out[i] = (cs[i + h + 1] - cs[i - h]) / (2 * h + 1);
+    }
+    src = out;
+  }
+  return src;
+}
 const GESTURES = ['dragPan', 'dragRotate', 'scrollZoom', 'touchZoomRotate', 'doubleClickZoom', 'keyboard', 'touchPitch', 'boxZoom'];
 
 export const CAMERA_MODES = {
@@ -61,6 +78,14 @@ export class Flythrough {
       normal: smoothHeadings(rs, w),
       wide: smoothHeadings(rs, Math.max(300, w * 2.5)),
     };
+    // The camera follows a smoothed copy of the route (GPS wiggles would jerk the view sideways); the hiker
+    // marker stays on the real line. One per heading kind, so drone mode glides more than first person.
+    const path = (metres) => {
+      const half = Math.max(1, Math.round(metres / rs.step));
+      return { lon: smoothSeries(rs.lon, half), lat: smoothSeries(rs.lat, half) };
+    };
+    this.camPaths = { tight: path(12), normal: path(35), wide: path(90) };
+    this._center = null;
     // Whole route at 1× takes ~25 s + 7 s per km (capped at 4 min).
     this.baseSpeed = rs.total / clamp(25 + (rs.total / 1000) * 7, 25, 240);
     this.setBeats([]);
@@ -98,6 +123,12 @@ export class Flythrough {
     const [i, t] = this._f(d);
     return times[i] + (times[i + 1] - times[i]) * t;
   }
+  /** Where the camera looks: the smoothed route for the current mode. */
+  camPosAt(d) {
+    const { lon, lat } = this.camPaths[this.preset.heading || 'normal'];
+    const [i, t] = this._f(d);
+    return [lon[i] + (lon[i + 1] - lon[i]) * t, lat[i] + (lat[i + 1] - lat[i]) * t];
+  }
   headingAt(d, kind = this.preset.heading || 'normal') {
     const h = this.headings[kind];
     const [i, t] = this._f(d);
@@ -109,6 +140,7 @@ export class Flythrough {
     if (!this.rs) return;
     if (this.d >= this.total - 0.5 && !this.hold) this.seek(0);
     this.playing = true;
+    this._v = 0; // ease in from standstill
     this._emitState();
     if (!this.active) this._enter();
     if (!this._introDone) {
@@ -135,6 +167,7 @@ export class Flythrough {
     if (this.active && this._introDone) {
       this.bearing = this._targetBearing(true);
       this._camEle = null;
+      this._center = null;
       if (!this.playing) this._apply();
     }
     this.onProgress?.(this.d);
@@ -190,46 +223,92 @@ export class Flythrough {
   }
 
   /**
-   * Ground elevation under the hiker, in the map's (exaggerated) metres, low-pass filtered so the camera
-   * glides instead of bobbing over every DEM bump. MapLibre's jumpTo looks elevation up with the fractional
-   * zoom and gets 0 at e.g. z15.3, which would put the camera inside the mountain, so we always pass it.
+   * Ground elevation for the camera, in the map's (exaggerated) metres. Averaged over a stretch of route around
+   * the hiker and eased over time, so the camera glides instead of bobbing over every bump or jumping when
+   * sharper terrain tiles arrive. MapLibre's jumpTo looks elevation up with the fractional zoom and gets 0 at
+   * e.g. z15.3, which would put the camera inside the mountain, so we always pass it.
+   * dt: seconds since the last frame, or null to snap.
    */
-  _groundElevation(pos, smoothing) {
+  _groundElevation(dt) {
     const terrain = this.map.getTerrain?.();
     if (!terrain) return undefined;
-    let e = this.map.queryTerrainElevation(pos);
-    if (!e && this.rs.hasEle) e = this.eleAt(this.d) * (terrain.exaggeration ?? 1); // DEM tile not loaded yet
+    let sum = 0, n = 0;
+    for (const off of [-80, -40, 0, 40, 80]) {
+      const e = this.map.queryTerrainElevation(this.camPosAt(clamp(this.d + off, 0, this.total)));
+      if (e) { sum += e; n++; }
+    }
+    let e = n ? sum / n : null;
+    if (e == null && this.rs.hasEle) e = this.eleAt(this.d) * (terrain.exaggeration ?? 1); // DEM tiles not loaded yet
     if (e == null) return undefined;
-    this._camEle = this._camEle == null || smoothing >= 1 ? e : this._camEle + (e - this._camEle) * smoothing;
+    const k = dt == null || this._camEle == null ? 1 : 1 - Math.exp(-dt / 0.6);
+    this._camEle = this._camEle == null ? e : this._camEle + (e - this._camEle) * k;
     return this._camEle;
   }
 
-  _camera(smoothing = 1) {
+  /** Camera for the current state. dt: seconds since the last frame (eases the centre), or null to snap. */
+  _camera(dt = null) {
     const h = this.map.getContainer().clientHeight;
-    const center = this.posAt(this.d);
+    const target = this.camPosAt(this.d);
+    if (dt == null || !this._center) this._center = target;
+    else {
+      const k = 1 - Math.exp(-dt / 0.2);
+      this._center = [this._center[0] + (target[0] - this._center[0]) * k, this._center[1] + (target[1] - this._center[1]) * k];
+    }
     const cam = {
-      center,
+      center: this._center,
       zoom: this.zoom,
       pitch: this.pitch,
       bearing: this.bearing + this.orbit,
       padding: { top: Math.round(h * this.padTop), bottom: 0, left: 0, right: 0 }, // hiker sits lower in the view
     };
-    const elevation = this._groundElevation(center, smoothing);
+    const elevation = this._groundElevation(dt);
     if (elevation != null) cam.elevation = elevation;
     return cam;
   }
 
-  _apply(smoothing = 1) { this.map.jumpTo(this._camera(smoothing)); }
+  _apply(dt = null) { this.map.jumpTo(this._camera(dt)); }
+
+  /** Set the camera state for the start of the flythrough and return where the intro should end. */
+  introCamera() {
+    const p = this.preset;
+    this.zoom = p.zoom + this.dz;
+    this.pitch = p.pitch + this.dp;
+    this.padTop = p.padTop;
+    if (this.mode === 'orbit') this.spin = this.headingAt(this.d, 'normal');
+    this.bearing = this._targetBearing(true);
+    this._center = null;
+    this._camEle = null;
+    return this._camera();
+  }
+
+  /* ── frame-by-frame mode (smooth video) ──────────── */
+  /** The caller advances time with stepManual(dt) instead of the screen's frame clock; no intro animation. */
+  beginManual() {
+    if (!this.active) this._enter();
+    cancelAnimationFrame(this._raf);
+    this._raf = 0;
+    this._manual = true;
+    this._introDone = true;
+    this.playing = true;
+    this._v = 0;
+    this._emitState();
+  }
+
+  /** Advance by dt seconds and move the camera. Returns false once the end of the route is reached. */
+  stepManual(dt) {
+    this._step(dt);
+    return this.playing;
+  }
+
+  endManual() {
+    this._manual = false;
+    this.stop(false);
+  }
 
   _intro() {
     return new Promise((resolve) => {
       this._introRunning = true;
-      const p = this.preset;
-      this.zoom = p.zoom + this.dz;
-      this.pitch = p.pitch + this.dp;
-      this.padTop = p.padTop;
-      if (this.mode === 'orbit') this.spin = this.headingAt(this.d, 'normal');
-      this.bearing = this._targetBearing(true);
+      const cam = this.introCamera();
       const token = (this._introToken = {});
       const done = () => {
         if (this._introToken !== token) return resolve();
@@ -239,7 +318,7 @@ export class Flythrough {
       };
       // flyTo() first stops any running animation, which fires its moveend synchronously —
       // so only start listening after the call, and handle the no-animation case.
-      this.map.flyTo({ ...this._camera(), duration: 2600, curve: 1.3, essential: true });
+      this.map.flyTo({ ...cam, duration: 2600, curve: 1.3, essential: true });
       if (!this.map.isEasing()) done();
       else this.map.once('moveend', done);
     });
@@ -251,7 +330,7 @@ export class Flythrough {
   }
 
   _startLoop() {
-    if (this._raf) return;
+    if (this._raf || this._manual) return;
     this._last = performance.now();
     const frame = (now) => {
       this._raf = 0;
@@ -278,12 +357,20 @@ export class Flythrough {
           this.nextBeat++;
         }
       } else {
-        let v = this.baseSpeed * this.speedMult;
+        const cruise = this.baseSpeed * this.speedMult;
+        let v = cruise;
         if (this.pace === 'recorded' && this.rs.pace) v *= this.rs.pace[Math.round(this.d / this.rs.step)] || 1;
-        let nd = Math.min(this.total, this.d + v * dt);
+        // Brake smoothly into the next pause (photo, waypoint, summit) and the end of the route.
         const beat = this.beats[this.nextBeat];
+        const stopAt = Math.min(beat ? beat.d : Infinity, this.total);
+        const decel = cruise / 1.2; // from cruising speed to a stop in about 1.2 s
+        v = Math.min(v, Math.max(cruise * 0.04, Math.sqrt(2 * decel * Math.max(0, stopAt - this.d))));
+        // Ease speed changes (start, recorded pace, speed buttons) instead of jumping.
+        this._v = (this._v ?? v) + (v - (this._v ?? v)) * (1 - Math.exp(-dt / 0.45));
+        let nd = Math.min(this.total, this.d + this._v * dt);
         if (beat && beat.d <= nd) {
           nd = Math.max(this.d, beat.d);
+          this._v = 0; // ease out of the pause afterwards
           this.hold = { beat, t: 0, spin: 0 };
           this.onBeat?.(beat);
           this._emitState();
@@ -305,12 +392,12 @@ export class Flythrough {
     this.padTop += (p.padTop - this.padTop) * k;
     const kb = this.mode === 'orbit' ? 1 : 1 - Math.exp(-dt / (this.hold?.beat.kind === 'summit' ? 0.15 : p.tau || 0.6));
     this.bearing += angleDiff(this.bearing, this._targetBearing()) * kb;
-    this._apply(1 - Math.exp(-dt / 0.35));
+    this._apply(dt);
 
     if (this.playing && !this.hold && this.d >= this.total) {
       this.playing = false;
       this._emitState();
-      setTimeout(() => { if (!this.playing && this.active) this.stop(true); }, 900);
+      if (!this._manual) setTimeout(() => { if (!this.playing && this.active) this.stop(true); }, 900);
       return false;
     }
     const settling = Math.abs(tz - this.zoom) > 0.002 || Math.abs(tp - this.pitch) > 0.05 || Math.abs(p.padTop - this.padTop) > 0.002

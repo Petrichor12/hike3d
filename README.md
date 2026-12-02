@@ -43,11 +43,12 @@ That serves the folder at http://localhost:8765 with caching off, so edits show 
   - **Backup** downloads your whole library, including status, notes, tags and photos, as one `.json` file. Do this now and then: hikes live only in this browser's storage.
   - **Restore** (or dropping the file on the page) merges it back in, keeping whichever copy of each hike was edited most recently.
 - **Map layers** (top right):
-  - Topo / Satellite / Streets.
-  - 3D terrain and exaggeration, hillshade, marked hiking trails.
+  - Topo / Satellite / Streets. Satellite loads one zoom level of extra detail, so it stays sharp on high-DPI screens and in tilted 3D views.
+  - 3D height (how much mountains are stretched in 3D), hillshade (Topo and Streets only: satellite photos have real shadows), marked hiking trails.
   - Show all my hikes.
   - **Selected route colour**: Solid / Elevation / Steepness, with a legend.
-- **2D / 3D button** (above the zoom buttons): one click flattens the map to a north-up 2D view; click again to tilt back to 3D.
+- **2D / 3D:** 3D terrain switches itself on whenever the map is tilted and off when it's flat again. Tilt with the **2D / 3D button** (above the zoom buttons), `Ctrl` + drag, right-drag, or two fingers on a touch screen.
+- **Sidebar:** hide it with « in its header or the panel button at the top left of the map. Clicking a hike on the map opens it again. On a hike page, **×** closes the hike and leaves you on the map where you are (**Library** goes back to the list).
 - **Elevation profile:** coloured by steepness class (legend top right). Hover to see the point on the map; click or drag to scrub.
 - **Flythrough:** press **Fly through in 3D** or ▶.
   - **Camera** (bar under the map): Follow, Drone (high and wide), First person (low, looking ahead) or Orbit (circles the hiker). You can switch mid-flight.
@@ -63,7 +64,8 @@ That serves the folder at http://localhost:8765 with caching off, so edits show 
 - **Video** (● Video in the bar):
   - Records the whole flythrough, from the intro to the final overview, as an MP4 (or WebM in browsers without MP4 recording).
   - The video includes the title, distance/elevation, an elevation profile, photo cards and map attribution.
-  - Formats: 16:9, 9:16 (phone) or the window shape, rendered at up to 1920 px. Use 1× speed or slower so map tiles have time to load sharply.
+  - Formats: 16:9, 9:16 (phone) or the window shape, rendered at up to 1920 px.
+  - **Smooth render** (on by default, in the ⚙ options; Chrome and Edge): draws the video one frame at a time at an exact 30 fps, waiting for the map tiles of each frame, so it never stutters. It takes longer than the video lasts (about 2 minutes for a 3 km hike); the bar shows progress. Without it, the flythrough is recorded live; use 1× speed or slower then so tiles load sharply.
   - **Stop & save** keeps what's recorded so far; **Discard** throws it away.
 
 - **Browse trails like a trail app:**
@@ -187,7 +189,8 @@ Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify D
 | `js/map.js` | MapLibre setup, basemaps, terrain, track layers, route colouring, and MapLibre 5.24 terrain workarounds |
 | `js/flythrough.js` | Flythrough camera: modes, pauses ("beats"), recorded pace, gestures |
 | `js/photos.js` | EXIF reader (GPS + capture time), photo resizing, placing photos on a route |
-| `js/recorder.js` | Records map frames + overlay to a video with MediaRecorder |
+| `js/recorder.js` | Records map frames + overlay to a video live, with MediaRecorder |
+| `js/frame-renderer.js` | Smooth video: renders frame by frame and encodes with WebCodecs + mp4-muxer |
 | `js/video-overlay.js` | Title, stats, profile, photo cards and attribution drawn into the video |
 | `js/profile.js` | Canvas elevation profile |
 | `js/stats-view.js` | Stats dashboard |

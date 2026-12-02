@@ -29,6 +29,9 @@
         <button id="btn-add" class="btn btn-primary btn-sm" title="Import GPX, KML, TCX or GeoJSON files">
           <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg> Add hikes
         </button>
+        <button id="btn-hide-sidebar" class="btn btn-ghost btn-icon btn-sm" title="Hide the sidebar" aria-label="Hide the sidebar">
+          <svg viewBox="0 0 24 24"><path d="m11 17-5-5 5-5M18 17l-5-5 5-5" /></svg>
+        </button>
         <input id="file-input" type="file" accept=".gpx,.kml,.tcx,.geojson,.json" multiple hidden />
         <input id="restore-input" type="file" accept=".json,application/json" hidden />
       </header>
@@ -130,9 +133,14 @@
 
       <!-- Track detail view -->
       <section id="view-track" class="view" hidden>
-        <button id="btn-back" class="btn btn-ghost btn-sm back">
-          <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6" /></svg> Library
-        </button>
+        <div class="view-top">
+          <button id="btn-back" class="btn btn-ghost btn-sm back">
+            <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6" /></svg> Library
+          </button>
+          <button id="btn-close-hike" class="btn btn-ghost btn-icon btn-sm" title="Close and stay on the map" aria-label="Close and stay on the map">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
         <div class="trk-head">
           <div class="trk-region" id="d-region"></div>
           <h2 id="d-name"></h2>
@@ -242,8 +250,8 @@
       <div id="map-wrap">
         <div id="map"></div>
 
-        <button id="btn-sidebar" class="btn btn-icon map-btn" title="Toggle library">
-          <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+        <button id="btn-sidebar" class="btn btn-icon map-btn" title="Show / hide the sidebar" aria-label="Show or hide the sidebar">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /><path class="chev-hide" d="m16 10-2 2 2 2" /><path class="chev-show" d="m13 10 2 2-2 2" /></svg>
         </button>
 
         <div class="place-search" id="place-search">
@@ -272,13 +280,12 @@
             <svg viewBox="0 0 24 24" class="chev"><path d="m6 9 6 6 6-6" /></svg>
           </button>
           <div class="seg" id="basemap-seg"></div>
-          <label class="row"><input type="checkbox" id="chk-terrain" /> 3D terrain</label>
-          <label class="row slider-row" id="exag-row">
-            <span>Exaggeration</span>
+          <label class="row slider-row" id="exag-row" title="How much mountain heights are stretched when the map is tilted to 3D (the 2D/3D button, or Ctrl + drag)">
+            <span>3D height</span>
             <input type="range" id="rng-exag" min="1" max="3" step="0.1" />
             <output id="out-exag"></output>
           </label>
-          <label class="row"><input type="checkbox" id="chk-hillshade" /> Hillshade</label>
+          <label class="row" title="Shaded relief on the Topo and Streets maps (satellite photos already have real shadows)"><input type="checkbox" id="chk-hillshade" /> Hillshade</label>
           <label class="row"><input type="checkbox" id="chk-osm" /> Hiking paths &amp; peaks</label>
           <label class="row"><input type="checkbox" id="chk-trails" /> Waymarked routes overlay</label>
           <label class="row"><input type="checkbox" id="chk-all" /> Show all my hikes</label>
@@ -292,7 +299,7 @@
           <div class="beat-text"><b id="beat-title"></b><span id="beat-sub"></span></div>
         </div>
         <div id="rec-bar" class="rec-bar" hidden>
-          <span class="rec-dot"></span><b>REC</b><span id="rec-time" class="mono">0:00</span>
+          <span class="rec-dot"></span><b id="rec-label">REC</b><span id="rec-time" class="mono">0:00</span>
           <button id="btn-rec-stop" class="btn btn-sm btn-primary">Stop &amp; save</button>
           <button id="btn-rec-cancel" class="btn btn-sm btn-ghost">Discard</button>
         </div>
@@ -361,7 +368,8 @@
             <label class="row"><input type="checkbox" id="chk-summit" /> Orbit at the summit</label>
             <div class="fo-title">Video</div>
             <div class="seg seg-2" id="video-format-seg"></div>
-            <p class="fo-hint">Records the whole flythrough from the intro to the final overview, with title, stats and elevation profile. 1× speed or slower gives sharper map tiles.</p>
+            <label class="row" id="smooth-video-row"><input type="checkbox" id="chk-smooth-video" /> Smooth render (frame by frame)</label>
+            <p class="fo-hint">Records the whole flythrough from the intro to the final overview, with title, stats and elevation profile. Smooth render draws every frame in full, so the video never stutters; it takes longer than the video lasts.</p>
           </div>
         </div>
         <div class="profile-wrap">

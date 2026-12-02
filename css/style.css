@@ -78,6 +78,11 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid rgba(255,255,2
 .lib-empty { text-align: center; padding: 40px 10px; }
 
 .back { margin-bottom: 14px; }
+.view-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
+.view-top .back { margin-bottom: 0; }
+.btn-icon.btn-sm { width: 30px; height: 30px; padding: 0; }
+/* sidebar toggle on the map: the arrow points the way the sidebar will move */
+#app:not(.sidebar-collapsed) #btn-sidebar .chev-show, #app.sidebar-collapsed #btn-sidebar .chev-hide { display: none; }
 .trk-region { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .8px; }
 .trk-head h2 { margin: 2px 0 8px; font-size: 21px; line-height: 1.25; }
 .badges { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }

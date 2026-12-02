@@ -4,7 +4,7 @@
 //   still show offline. This is ordinary browser caching of viewed tiles — no bulk downloading.
 // - Search, routing and trail APIs: always live (not cached).
 
-const SHELL_CACHE = 'hike3d-shell-v8';
+const SHELL_CACHE = 'hike3d-shell-v9';
 const TILE_CACHE = 'hike3d-tiles-v1';
 const MAX_TILES = 4000;
 
@@ -13,7 +13,7 @@ const SHELL = [
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   'js/main.js', 'js/map.js', 'js/geo.js', 'js/gpx.js', 'js/formats.js', 'js/model.js', 'js/store.js', 'js/dem.js',
   'js/colors.js', 'js/profile.js', 'js/flythrough.js', 'js/stats-view.js', 'js/photos.js', 'js/recorder.js',
-  'js/video-overlay.js', 'js/search.js', 'js/planner.js', 'js/trails.js', 'js/gps.js', 'js/tools.js', 'js/osmtrails.js', 'js/share.js', 'js/sync.js', 'config.js',
+  'js/video-overlay.js', 'js/frame-renderer.js', 'js/search.js', 'js/planner.js', 'js/trails.js', 'js/gps.js', 'js/tools.js', 'js/osmtrails.js', 'js/share.js', 'js/sync.js', 'config.js',
   'https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js',
   'https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css',
 ];
@@ -57,7 +57,9 @@ self.addEventListener('fetch', (event) => {
 async function networkFirst(req) {
   const cache = await caches.open(SHELL_CACHE);
   try {
-    const res = await fetch(req);
+    // 'no-cache' revalidates with the server every time (cheap 304s), so a new deploy shows up on the next
+    // load instead of after GitHub Pages' 10-minute browser cache expires.
+    const res = await fetch(req, { cache: 'no-cache' });
     if (res.ok) cache.put(req, res.clone());
     return res;
   } catch (e) {
