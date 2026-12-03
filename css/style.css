@@ -21,7 +21,7 @@
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.45 var(--font); overflow: hidden; }
+html, body { overscroll-behavior: none; margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.45 var(--font); overflow: hidden; }
 button, input, select { font: inherit; color: inherit; }
 [hidden] { display: none !important; }
 .muted { color: var(--muted); }
@@ -71,6 +71,9 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid rgba(255,255,2
 .group-label:first-child { margin-top: 0; }
 .trk { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
 .trk:hover, .trk.hover { background: var(--panel-2); border-color: var(--border); }
+.trk:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.track-list.cached .trk { cursor: progress; }
+.trk.pending { background: var(--panel-2); border-color: var(--accent); }
 .swatch { width: 10px; height: 28px; border-radius: 3px; background: var(--c); flex: none; }
 .trk-main { min-width: 0; flex: 1; }
 .trk-name { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -140,9 +143,11 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid rgba(255,255,2
 .maplibregl-ctrl-scale { background: rgba(255,255,255,.7); }
 
 /* ── Bottom panel ───────────────────────────────────── */
-.fly-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.fly-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; row-gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+/* while a video is rendered frame by frame the playback controls are off (Stop & save / Discard are on the map) */
+body.rendering .fly-bar, body.rendering .profile-wrap { pointer-events: none; opacity: .55; }
 .fly-bar .btn-icon { width: 34px; height: 34px; border-radius: 50%; }
-.readout { display: flex; align-items: baseline; gap: 6px; margin-left: 6px; font-size: 13.5px; white-space: nowrap; overflow: hidden; }
+.readout { display: flex; align-items: baseline; gap: 6px; margin-left: 6px; min-width: 0; font-size: 13.5px; white-space: nowrap; overflow: hidden; }
 .readout .sep { width: 1px; height: 14px; background: var(--border); margin: 0 4px; align-self: center; }
 .spacer { flex: 1; }
 .speed { display: flex; align-items: center; gap: 4px; color: var(--muted); }
@@ -157,6 +162,7 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid rgba(255,255,2
 #toasts { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
 .toast { background: var(--panel-3); border: 1px solid var(--border); padding: 9px 16px; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.4); animation: toast-in .2s ease-out; }
 .toast.error { border-color: var(--danger); }
+.toast.progress { border-color: var(--accent); font-variant-numeric: tabular-nums; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 
 /* ── Small screens ──────────────────────────────────── */
@@ -168,6 +174,14 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid rgba(255,255,2
   #app.sidebar-collapsed { grid-template-columns: 1fr; }
   .layers { width: 210px; top: 56px; }
   .readout #ro-grade, .readout > .muted, .fly-hint, .grade-legend { display: none; }
+  /* flythrough bar in two rows: playback + readout, then camera / speed / options / video / exit */
+  :root { --bottom-h: 200px; }
+  .fly-bar { gap: 6px; padding: 6px 8px; }
+  .fly-bar .spacer { flex-basis: 100%; height: 0; }
+  .fly-bar .readout { flex: 1; margin-left: 2px; }
+  .fly-select select, .speed select { padding: 3px 4px; max-width: 92px; }
+  .speed svg, #btn-exit-fly .wide { display: none; }
+  #btn-exit-fly { margin-left: auto; }
 }
 
 /* ── Stage 2: library tools ─────────────────────────── */
@@ -425,6 +439,7 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid rgba(255,255,2
 body.embed #sidebar, body.embed .map-tools, body.embed .place-search, body.embed #btn-sidebar, body.embed #btn-record, body.embed #btn-fly-options { display: none !important; }
 body.embed #app, body.embed #app.sidebar-collapsed { grid-template-columns: 1fr; }
 body.embed .layers { top: 10px; }
+@media (max-width: 560px) { body.embed .layers { top: 54px; } } /* below the "Open in Hike3D" chip */
 .view-toggle button { font: 700 12px var(--font); color: #2a2a2a; letter-spacing: .3px; }
 
 /* Sync */

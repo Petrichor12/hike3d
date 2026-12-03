@@ -15,12 +15,17 @@ export const wmtUrl = (id) => `https://hiking.waymarkedtrails.org/#route?id=${id
 
 async function getJson(url, signal) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 25000);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, 25000);
   signal?.addEventListener('abort', () => ctrl.abort());
   try {
     const res = await fetch(url, { signal: ctrl.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
+  } catch (e) {
+    // our own timeout is a failure to report, not "the caller moved on"
+    if (timedOut) throw Object.assign(new Error('The trail service took too long to answer'), { name: 'TimeoutError' });
+    throw e;
   } finally {
     clearTimeout(timer);
   }

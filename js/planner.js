@@ -3,6 +3,7 @@
 /* global maplibregl */
 import { haversine } from './geo.js';
 import { sampleElevations } from './dem.js';
+import { addDrapedLayer, ROUTE_SOURCE } from './map.js';
 
 const BROUTER = 'https://brouter.de/brouter';
 const MAX_SNAP = 250; // m — if BRouter has to start/end further than this from a clicked point, use a straight line
@@ -127,10 +128,13 @@ export class RoutePlanner {
   reverse() {
     this.points.reverse();
     this.segments.reverse();
-    for (const s of this.segments) s.coords.reverse();
+    // a copy: the arrays are shared with the routing cache, which must keep its A→B order
+    for (const s of this.segments) s.coords = [...s.coords].reverse();
     this._renumber();
     this._render();
     this._emit();
+    // a segment that was still being routed would get its answer in the old direction: route it again
+    this.segments.forEach((s, i) => { if (s.pending) this._route(i); });
   }
 
   closeLoop() {
@@ -233,18 +237,18 @@ export class RoutePlanner {
   _ensureLayers() {
     const map = this.map;
     if (map.getSource('plan')) return;
-    map.addSource('plan', { type: 'geojson', data: EMPTY });
-    map.addLayer({
+    map.addSource('plan', { type: 'geojson', data: EMPTY, ...ROUTE_SOURCE });
+    addDrapedLayer(map, {
       id: 'plan-casing', type: 'line', source: 'plan',
       layout: { 'line-join': 'round', 'line-cap': 'round' },
       paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 5, 15, 9], 'line-opacity': 0.9 },
     });
-    map.addLayer({
+    addDrapedLayer(map, {
       id: 'plan-line', type: 'line', source: 'plan', filter: ['!=', ['get', 'kind'], 'straight'],
       layout: { 'line-join': 'round', 'line-cap': 'round' },
       paint: { 'line-color': '#e5484d', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3, 15, 5.5] },
     });
-    map.addLayer({
+    addDrapedLayer(map, {
       id: 'plan-line-straight', type: 'line', source: 'plan', filter: ['==', ['get', 'kind'], 'straight'],
       layout: { 'line-join': 'round' },
       paint: { 'line-color': '#e5484d', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3, 15, 5.5], 'line-dasharray': [1.4, 1.1] },

@@ -4,7 +4,7 @@ import { toGPX } from './gpx.js';
 import { parseTrackFile, detectFormat } from './formats.js';
 import { resample, bounds, difficulty, fmtDist, fmtEle, fmtDuration, angleDiff } from './geo.js';
 import {
-  OSM_TRAIL_LAYERS, ViewToggleControl, createMap, BASEMAPS, setBasemap, hillshadeOn, setLayerVisible, setExaggeration, setTracksData, setSelectedData,
+  OSM_TRAIL_LAYERS, ViewToggleControl, createMap, BASEMAPS, setBasemap, hillshadeOn, setLayerVisible, setExaggeration, syncTrackSources, setTracksHidden, setSelectedData,
   routeGradient, flyToBounds,
 } from './map.js';
 import {
@@ -57,8 +57,30 @@ let selected = null;
 let view = 'library';
 let lastGradientP = -1;
 
-const map = createMap('map', settings);
+// Read the library before the map exists. The two compete: on its own the read takes ~0.2 s with a few hundred
+// hikes, but 2–3 s once the map is downloading tiles. So it gets a short head start (not in embeds, which show
+// one linked hike and no library).
+performance.mark('h3d:start');
+const recordsLoading = readHash().embed ? Promise.resolve([]) : store.getAllTracks().catch((e) => { console.error('Could not read the library', e); return []; });
+await Promise.race([recordsLoading, new Promise((r) => setTimeout(r, 1200))]);
+
+const hadSavedView = !!settings.view && !readHash().embed;
+const map = createMap('map', hadSavedView ? settings : { ...settings, view: null });
 const mapLoaded = new Promise((r) => map.once('load', r));
+
+/** Remember the camera so the next visit opens on the same view. */
+function rememberView() {
+  let timer = 0;
+  map.on('moveend', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (embedMode || fly.active || recorder) return; // not the flythrough's or a video's camera
+      const c = map.getCenter();
+      settings.view = { c: [+c.lng.toFixed(5), +c.lat.toFixed(5)], z: +map.getZoom().toFixed(2), p: Math.round(map.getPitch()), b: Math.round(map.getBearing()) };
+      saveSettings();
+    }, 800);
+  });
+}
 // 2D / 3D toggle (leaves the flythrough first, since that locks the camera)
 map.addControl(new ViewToggleControl({ onBefore: () => { if (fly.active) fly.stop(false); } }), 'bottom-right');
 new ResizeObserver(() => map.resize()).observe($('#map'));
@@ -79,7 +101,7 @@ const fly = new Flythrough(map, {
     zoomToTrack(selected, 2400);
     if (recorder && !recState.finishing) {
       recState.finishing = true;
-      setTimeout(() => finishRecording(true), 2400 + 1500); // keep the final overview in the video
+      recState.finishTimer = setTimeout(() => finishRecording(true), 2400 + 1500); // keep the final overview in the video
     }
   },
 });
@@ -106,11 +128,13 @@ const hoverMarker = new maplibregl.Marker({ element: el('div', 'mk-hover') });
 let wptMarkers = [];
 
 /* ── Persistence helpers ──────────────────────────── */
+/** Store a hike. Resolves to false if the browser refused (full or blocked storage) — the user is told. */
 function save(t) {
-  if (t.ephemeral) return Promise.resolve();
-  return store.putTrack(toRecord(t)).catch((e) => {
+  if (t.ephemeral) return Promise.resolve(true);
+  return store.putTrack(toRecord(t)).then(() => true, (e) => {
     console.error('Save failed', e);
     toast('Couldn’t save to browser storage', true);
+    return false;
   });
 }
 
@@ -118,12 +142,13 @@ function save(t) {
 function updateTrack(t, changes, { geometry = false } = {}) {
   const next = buildTrack({ ...toRecord(t), ...changes, updatedAt: Date.now() }, t);
   if (!geometry) next.rs = t.rs;
+  if (t.ephemeral) Object.assign(next, { ephemeral: true, returnTo: t.returnTo, previewLabel: t.previewLabel }); // an unsaved preview stays one
   tracks.set(t.id, next);
   if (selected?.id === t.id) selected = next;
   save(next);
   refreshLibrary();
   if (selected?.id === t.id) {
-    if (geometry) select(t.id, { zoom: false });
+    if (geometry) select(t.id, { zoom: false, refresh: true });
     else renderDetail(next);
   }
   return next;
@@ -136,10 +161,25 @@ async function importFiles(fileList) {
   const failed = [];
   const images = [...fileList].filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
   if (images.length) {
-    if (selected) addPhotos(images);
+    if (selected?.ephemeral) toast('Save this hike to your library first, then add photos', true);
+    else if (selected) addPhotos(images);
     else toast('Open a hike first, then drop photos on it', true);
   }
-  for (const f of [...fileList].filter((x) => !images.includes(x))) {
+  const files = [...fileList].filter((x) => !images.includes(x));
+  // "Already in the library" = same name and number of points as a saved hike (previews don't count).
+  const dupKey = (name, points) => `${name}\u0000${points.length}`;
+  const have = new Set(libraryTracks().map((t) => dupKey(t.name, t.points)));
+  let colorIdx = libraryTracks().length;
+  const progress = files.length > 3 ? progressToast(`Importing ${files.length} files…`) : null;
+  let lastYield = performance.now(), done = 0;
+  for (const f of files) {
+    // Big batches: keep the page responsive and show how far along it is.
+    if (progress && performance.now() - lastYield > 60) {
+      progress.update(`Importing… ${done} of ${files.length}`);
+      await new Promise((r) => setTimeout(r));
+      lastYield = performance.now();
+    }
+    done++;
     let text;
     try { text = await f.text(); } catch (e) { failed.push(`${f.name} (${e.message})`); continue; }
     const format = detectFormat(f.name, text);
@@ -152,11 +192,12 @@ async function importFiles(fileList) {
       continue;
     }
     for (const p of parsed) {
-      if ([...tracks.values()].some((t) => t.name === p.name && t.points.length === p.points.length)) { skipped++; continue; }
+      if (have.has(dupKey(p.name, p.points))) { skipped++; continue; }
+      have.add(dupKey(p.name, p.points));
       const rec = {
         id: newId(), name: p.name, desc: p.desc, fileName: f.name, format,
-        color: PALETTE[(tracks.size + added.length) % PALETTE.length], addedAt: Date.now(),
-        gpx: format === 'gpx' && parsed.length === 1 ? text : null, points: p.points, waypoints: p.waypoints,
+        color: PALETTE[colorIdx++ % PALETTE.length], addedAt: Date.now(),
+        hasGpx: format === 'gpx' && parsed.length === 1, points: p.points, waypoints: p.waypoints,
         lists: settings.listFilter ? [settings.listFilter] : [],
       };
       if (!hasGpsElevation(p.points)) {
@@ -169,10 +210,19 @@ async function importFiles(fileList) {
         }
       }
       const t = buildTrack(rec);
+      if (!(t.stats.distance > 1)) { failed.push(`${f.name} (“${p.name}” has no route — all its points are in one place)`); continue; }
       tracks.set(t.id, t);
       added.push(t);
+      if (rec.hasGpx) store.putFile(rec.id, text).catch((e) => console.warn('Could not keep the original file', e)); // for "Download GPX"
       save(t);
     }
+  }
+  progress?.done();
+  // Make sure what was just imported is visible: drop a status filter or search that would hide it.
+  if (added.length) {
+    const q = $('#search').value.trim().toLowerCase();
+    if (settings.statusFilter !== 'all' && added.some((t) => t.status !== settings.statusFilter)) { settings.statusFilter = 'all'; saveSettings(); }
+    if (q && added.some((t) => !matchesSearch(t, q))) $('#search').value = '';
   }
   refreshLibrary();
   if (added.length) {
@@ -198,6 +248,7 @@ async function restoreBackup(text, fileName = 'backup') {
     const existing = tracks.get(rec.id);
     if (existing && (existing.updatedAt || 0) >= (rec.updatedAt || 0)) { kept++; continue; }
     try {
+      if (typeof rec.gpx === 'string') { await store.putFile(rec.id, rec.gpx).catch((e) => console.warn(e)); rec.hasGpx = true; }
       const t = buildTrack(rec, existing);
       tracks.set(t.id, t);
       if (selected?.id === t.id) selected = t;
@@ -208,22 +259,26 @@ async function restoreBackup(text, fileName = 'backup') {
     }
   }
   refreshLibrary();
-  if (selected) select(selected.id, { zoom: false });
+  if (selected && restored) select(selected.id, { zoom: false, refresh: true });
   toast(`Restored ${restored} hike${restored === 1 ? '' : 's'}${kept ? ` · ${kept} already up to date` : ''}${photosAdded ? ` · ${photosAdded} photo${photosAdded > 1 ? 's' : ''}` : ''}`);
   if (restored && !selected) fitTracks([...tracks.values()]);
 }
 
-/** Add a hike created inside the app (route planner, OSM trail, GPS recording) and open it. */
-async function addTrack(partial) {
+/**
+ * Add a hike created inside the app (route planner, OSM trail, GPS recording) and open it.
+ * mustSave: return null (and add nothing) if it could not be stored — for data that exists nowhere else.
+ */
+async function addTrack(partial, { mustSave = false } = {}) {
   const rec = {
-    id: newId(), addedAt: Date.now(), color: PALETTE[tracks.size % PALETTE.length], fileName: null, gpx: null, waypoints: [], ...partial,
+    id: newId(), addedAt: Date.now(), color: PALETTE[libraryTracks().length % PALETTE.length], fileName: null, hasGpx: false, waypoints: [], ...partial,
   };
   if (!hasGpsElevation(rec.points)) {
     try { rec.demEle = await sampleElevations(rec.points); rec.eleSource = 'dem'; } catch (e) { console.warn('Terrain elevation failed', e); }
   }
   const t = buildTrack(rec);
   tracks.set(t.id, t);
-  await save(t);
+  const stored = await save(t);
+  if (!stored && mustSave) { tracks.delete(t.id); return null; }
   refreshLibrary();
   select(t.id);
   return t;
@@ -268,7 +323,18 @@ function filteredTracks() {
   return { searched, shown: shown.sort(SORTERS[settings.sort] || SORTERS.region) };
 }
 
+/** Run several library edits and refresh the list and map once at the end, not after each. */
+let batchDepth = 0, refreshQueued = false;
+function batch(fn) {
+  batchDepth++;
+  try { fn(); } finally {
+    batchDepth--;
+    if (!batchDepth && refreshQueued) { refreshQueued = false; refreshLibrary(); }
+  }
+}
+
 function refreshLibrary() {
+  if (batchDepth) { refreshQueued = true; return; }
   renderSummary();
   renderList();
   updateMapTracks();
@@ -298,13 +364,12 @@ function renderList() {
     chip.querySelector('.n').textContent = counts[chip.dataset.status];
   }
 
-  const list = $('#track-list');
-  list.innerHTML = '';
   const grouped = settings.sort === 'region' && shown.some((t) => t.region);
+  const html = [];
   let lastRegion = null;
   for (const t of shown) {
     if (grouped && t.region !== lastRegion) {
-      list.appendChild(el('li', 'group-label', esc(t.region || 'No region')));
+      html.push(`<li class="group-label">${esc(t.region || 'No region')}</li>`);
       lastRegion = t.region;
     }
     const s = t.stats;
@@ -315,21 +380,81 @@ function renderList() {
       done && t.completedOn ? `<span class="done-date">✓ ${esc(fmtDate(t.completedOn))}</span>` : fmtDuration(s.movingTime || s.estTime),
       !grouped && t.region ? esc(t.region) : null,
     ].filter(Boolean).join(' · ');
-    const li = el('li', 'trk', `
-      <span class="swatch" style="--c:${t.color}"></span>
+    html.push(`<li class="trk" data-id="${esc(t.id)}" tabindex="0">
+      <span class="swatch" style="--c:${esc(t.color)}"></span>
       <div class="trk-main">
         <div class="trk-name">${esc(t.title)}</div>
         <div class="trk-meta">${meta}</div>
       </div>
-      <button class="trk-check${done ? ' done' : ''}" title="${done ? 'Completed — click to mark as planned' : 'Planned — click to mark as completed'}" aria-label="${done ? 'Mark as planned' : 'Mark as completed'}" aria-pressed="${done}">${done ? ICON_CHECK : ICON_TODO}</button>`);
-    li.dataset.id = t.id;
-    li.addEventListener('click', () => select(t.id));
-    li.querySelector('.trk-check').addEventListener('click', (e) => { e.stopPropagation(); setStatus(t.id, done ? 'planned' : 'completed'); });
-    li.addEventListener('mouseenter', () => setHoverFeature(t));
-    li.addEventListener('mouseleave', () => setHoverFeature(null));
-    list.appendChild(li);
+      <button class="trk-check${done ? ' done' : ''}" title="${done ? 'Completed — click to mark as planned' : 'Planned — click to mark as completed'}" aria-label="${done ? 'Mark as planned' : 'Mark as completed'}" aria-pressed="${done}">${done ? ICON_CHECK : ICON_TODO}</button></li>`);
   }
-  if (tracks.size && !shown.length) list.appendChild(el('li', 'lib-empty muted', 'No hikes match'));
+  if (libraryTracks().length && !shown.length) html.push('<li class="lib-empty muted">No hikes match</li>');
+  const list = $('#track-list');
+  list.innerHTML = html.join('');
+  list.classList.remove('cached');
+  cacheListSoon();
+}
+
+/* The list as last shown is kept in localStorage and put on screen the moment the app starts; the real library
+   (which has to be read from the browser's database first) replaces it a moment later. */
+const LIST_CACHE = 'hike3d.list';
+let listCacheTimer = 0;
+let pendingOpen = null; // a hike clicked in the cached list before the library was loaded
+
+function cacheListSoon() {
+  clearTimeout(listCacheTimer);
+  listCacheTimer = setTimeout(() => {
+    try {
+      if (embedMode || $('#search').value.trim()) return; // only the plain, unsearched view
+      const html = $('#track-list').innerHTML;
+      if (html.length > 1.5e6) { localStorage.removeItem(LIST_CACHE); return; }
+      localStorage.setItem(LIST_CACHE, JSON.stringify({
+        html, summary: $('#lib-summary').innerHTML, lists: $('#sel-list').innerHTML, list: settings.listFilter,
+        chips: $$('#status-chips .chip .n').map((n) => n.textContent),
+      }));
+    } catch { /* storage full: no cached list */ }
+  }, 1500);
+}
+
+function showCachedList() {
+  try {
+    const c = JSON.parse(localStorage.getItem(LIST_CACHE));
+    if (!c?.html || c.list !== settings.listFilter) return;
+    const list = $('#track-list');
+    list.innerHTML = c.html;
+    list.classList.add('cached');
+    $('#lib-summary').innerHTML = c.summary || '';
+    if (c.lists) { $('#sel-list').innerHTML = c.lists; $('#sel-list').value = settings.listFilter; }
+    $$('#status-chips .chip').forEach((chip, i) => {
+      chip.classList.toggle('active', chip.dataset.status === settings.statusFilter);
+      chip.querySelector('.n').textContent = c.chips?.[i] ?? '';
+    });
+  } catch { /* no cache */ }
+}
+
+/** One set of listeners for the whole list (rows are plain HTML, so the cached copy works the same way). */
+function bindList() {
+  const list = $('#track-list');
+  const rowOf = (e) => (e.target instanceof Element ? e.target.closest('.trk') : null);
+  const open = (row, e) => {
+    const id = row.dataset.id;
+    const t = tracks.get(id);
+    if (!t) { pendingOpen = id; $$('.trk.pending').forEach((n) => n.classList.remove('pending')); row.classList.add('pending'); return; } // library still loading: opens when it's there
+    if (e.target.closest('.trk-check')) setStatus(id, t.status === 'completed' ? 'planned' : 'completed');
+    else select(id);
+  };
+  list.addEventListener('click', (e) => { const row = rowOf(e); if (row) open(row, e); });
+  list.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target instanceof Element && e.target.classList.contains('trk')) { e.preventDefault(); open(e.target, e); }
+  });
+  let over = null;
+  list.addEventListener('mouseover', (e) => {
+    const row = rowOf(e);
+    if (row === over) return;
+    over = row;
+    setHoverFeature(row ? tracks.get(row.dataset.id) || null : null);
+  });
+  list.addEventListener('mouseleave', () => { over = null; setHoverFeature(null); });
 }
 
 function setStatus(id, status) {
@@ -342,18 +467,25 @@ function setStatus(id, status) {
 
 let hoverFid = null;
 function setHoverFeature(t) {
-  const set = (fid, hover) => ['tracks', 'starts'].forEach((source) => map.getSource(source) && map.setFeatureState({ source, id: fid }, { hover }));
+  const fid = t ? t.fid : null;
+  if (fid === hoverFid) return;
+  const set = (id, hover) => ['tracks', 'starts'].forEach((source) => map.getSource(source) && map.setFeatureState({ source, id }, { hover }));
   if (hoverFid != null) set(hoverFid, false);
-  hoverFid = t ? t.fid : null;
+  hoverFid = fid;
   if (hoverFid != null) set(hoverFid, true);
 }
 
-let mapTracks = []; // the hikes currently drawn on the map (lines + trailhead pins)
+let mapTracks = []; // the hikes currently shown on the map (lines + trailhead pins)
+let mapTrackIds = new Set();
+/** Show the hikes that pass the filters (minus the open one). The map keeps the whole library loaded and only
+ *  hides/shows features, so this is cheap enough to call on every click and keystroke. */
 function updateMapTracks() {
   if (!map.getSource('tracks')) return;
-  // An embedded hike shows only itself, never the visitor's own library.
+  const library = embedMode ? [] : libraryTracks(); // an embedded hike shows only itself, never the visitor's library
+  syncTrackSources(map, library);
   mapTracks = settings.showAll && !embedMode ? filteredTracks().shown.filter((t) => t !== selected) : [];
-  setTracksData(map, mapTracks);
+  mapTrackIds = new Set(mapTracks.map((t) => t.id));
+  setTracksHidden(map, new Set(library.filter((t) => !mapTrackIds.has(t.id)).map((t) => t.fid)));
 }
 
 function showView(name) {
@@ -369,9 +501,15 @@ function renderStats() {
 }
 
 /* ── Selection & detail view ──────────────────────── */
-function select(id, { zoom = true } = {}) {
+/**
+ * Open a hike. refresh: the hike that is already open is shown again because its data changed (elevation source,
+ * sync, restore) — the sidebar, an open edit form and the playback position are left alone.
+ */
+function select(id, { zoom = true, refresh = false } = {}) {
   const t = tracks.get(id);
   if (!t) return;
+  refresh = refresh && selected?.id === id;
+  const keepD = refresh ? fly.d : 0;
   if (tools?.active) tools.close();
   if (recorder) finishRecording(true);
   fly.stop(false);
@@ -400,7 +538,7 @@ function select(id, { zoom = true } = {}) {
   hikerMarker.remove();
   hoverMarker.remove();
 
-  closeEditForm();
+  if (!refresh) closeEditForm();
   renderDetail(t);
   showView('track');
   $('#bottom').hidden = false;
@@ -409,10 +547,11 @@ function select(id, { zoom = true } = {}) {
   $('#pace-wrap').hidden = !fly.canUseRecordedPace;
   $('#ro-total').textContent = km(t.rs.total);
   updateReadout(0);
+  if (keepD > 0 && keepD < t.rs.total) fly.seek(keepD);
   renderRouteLegend();
   loadPhotos(t);
   // Phones: show the map, details stay one tap away. Desktop: open the details even if the sidebar was hidden.
-  setSidebar(!isMobile());
+  if (!refresh) setSidebar(!isMobile());
   if (zoom) zoomToTrack(t);
 }
 
@@ -463,7 +602,7 @@ function renderDetail(t) {
   $('#d-preview').hidden = !preview;
   $('#d-preview-title').textContent = t.previewLabel || 'Not in your library';
   $('#d-preview-sub').textContent = preview ? 'Not saved yet \u2014 save it to track it, edit it or add photos' : '';
-  for (const id of ['#status-box', '#btn-edit', '#btn-delete', '#d-photos']) $(id).hidden = preview;
+  for (const id of ['#status-box', '#btn-edit', '#btn-delete', '#d-photos', '#d-elev-src']) $(id).hidden = preview;
   renderHikeLists(t);
   $('#d-tags').innerHTML = t.tags.map((g) => `<button class="tag" data-tag="${esc(g)}" title="Show hikes tagged “${esc(g)}”">${esc(g)}</button>`).join('');
   $('#d-notes').textContent = t.notes || '';
@@ -496,17 +635,20 @@ function renderDetail(t) {
 
 async function setElevationSource(source, button) {
   const t = selected;
-  if (!t) return;
+  if (!t || t.ephemeral) return;
   if (source === 'dem' && !(Array.isArray(t.demEle) && t.demEle.length === t.points.length)) {
     if (button) { button.disabled = true; button.textContent = 'fetching terrain elevation…'; }
+    let demEle = null;
     try {
-      const demEle = await sampleElevations(t.points);
-      updateTrack(t, { demEle, eleSource: 'dem' }, { geometry: true });
+      demEle = await sampleElevations(t.points);
     } catch (e) {
       console.error(e);
       toast('Couldn’t get terrain elevation (offline?)', true);
-      renderDetail(t);
     }
+    // The fetch can take a while: apply it to the hike as it is *now* (it may have been edited or deleted meanwhile).
+    const now = tracks.get(t.id);
+    if (now && demEle) updateTrack(now, { demEle, eleSource: 'dem' }, { geometry: true });
+    else if (selected?.id === t.id) renderDetail(selected);
     return;
   }
   updateTrack(t, { eleSource: source }, { geometry: true });
@@ -551,11 +693,15 @@ function clearPhotos() {
   $('#photo-count').textContent = '';
 }
 
+let photoLoad = 0;
 async function loadPhotos(t) {
+  const load = ++photoLoad;
   clearPhotos();
   let stored = [];
   try { stored = await store.getPhotos(t.id); } catch (e) { console.error(e); }
-  if (selected !== t) return; // user moved on while loading
+  if (load !== photoLoad || selected?.id !== t.id) return; // a newer load started, or the user moved on
+  t = selected; // the hike may have been edited (a new object) while reading
+  clearPhotos();
   selPhotos = stored.map((p) => {
     const url = URL.createObjectURL(p.image), thumbUrl = URL.createObjectURL(p.thumb);
     const img = new Image();
@@ -623,7 +769,7 @@ async function removePhoto(p) {
 
 async function addPhotos(files) {
   const t = selected;
-  if (!t || !files.length) return;
+  if (!t || t.ephemeral || !files.length) return;
   const counts = { gps: 0, time: 0, manual: 0 };
   const failed = [];
   for (const file of files) {
@@ -639,7 +785,7 @@ async function addPhotos(files) {
       failed.push(`${file.name}: ${e.message}`);
     }
   }
-  if (selected === t) await loadPhotos(t);
+  if (selected?.id === t.id) await loadPhotos(selected);
   const added = counts.gps + counts.time + counts.manual;
   if (added) {
     const how = [counts.gps && `${counts.gps} by GPS`, counts.time && `${counts.time} by time`, counts.manual && `${counts.manual} at the marker (no GPS/time)`].filter(Boolean).join(', ');
@@ -705,7 +851,8 @@ function showBeatCard(beat) {
 }
 
 /* ── Video recording ──────────────────────────────── */
-const fmtClock = (ms) => (ms == null ? null : new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
+const clockFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }); // (one formatter: creating one per call is slow)
+const fmtClock = (ms) => (ms == null ? null : clockFormat.format(ms));
 const stripTags = (s) => String(s || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
 
 function attributionText() {
@@ -760,10 +907,15 @@ function sizeMapForVideo(format) {
   });
 }
 
+let recStarting = false; // between pressing Video and the recorder existing (a few seconds of preparation)
+let smoothFailed = false; // the frame-by-frame encoder didn't start in this session: record live instead
 async function startRecording() {
-  if (!selected || recorder) return;
-  const smooth = settings.smoothVideo && smoothRenderSupported();
+  if (!selected || recorder || recStarting) return;
+  const smooth = settings.smoothVideo && !smoothFailed && smoothRenderSupported();
   if (!smooth && !recordingSupported()) return toast('This browser can’t record video (try Chrome, Edge or Firefox)', true);
+  recStarting = true;
+  $('#btn-record').disabled = true;
+  const track = selected;
   closeFlyOptions();
   fly.stop(false);
   showBeatCard(null);
@@ -776,8 +928,10 @@ async function startRecording() {
   map.setPixelRatio(Math.min(4, Math.max(devicePixelRatio, 1920 / longSide)));
   map.resize();
   await new Promise((r) => { map.once('idle', r); setTimeout(r, 4000); });
+  recStarting = false;
+  if (selected !== track) { restoreAfterRecording(); return; } // the hike was closed or changed while preparing
   fly.seek(0);
-  recState = { track: selected, finishing: false, smooth };
+  recState = { track, finishing: false, smooth };
   videoBeat = null;
   if (smooth) return renderSmoothVideo();
   recorder = new MapRecorder(map, drawOverlayNow);
@@ -833,19 +987,21 @@ function overviewCamera(t) {
 
 async function renderSmoothVideo() {
   const state = recState;
-  const r = new FrameRenderer(map, drawOverlayNow);
+  // intro + flythrough at the chosen speed (pauses add a little) + finale
+  const expectedSeconds = 8 + fly.total / Math.max(1, fly.baseSpeed * fly.speedMult) + fly.beats.reduce((a, b) => a + (b.hold || 0), 0);
+  const r = new FrameRenderer(map, drawOverlayNow, { expectedSeconds });
   try {
     await r.start();
   } catch (e) {
     console.error(e);
     restoreAfterRecording();
     toast(`Smooth render isn’t available here (${e.message}) — recording live instead`, true);
-    settings.smoothVideo = false; // fall back for the rest of this session
-    $('#chk-smooth-video').checked = false;
+    smoothFailed = true; // for the rest of this session; the saved preference stays
     return startRecording();
   }
   recorder = r;
   state.rendering = true;
+  document.body.classList.add('rendering'); // playback controls are off while frames are drawn one by one
   $('#rec-label').textContent = 'RENDERING';
   $('#rec-time').textContent = '0%';
   $('#rec-bar').hidden = false;
@@ -887,11 +1043,14 @@ async function renderSmoothVideo() {
   }
   if (fly.active) fly.endManual();
   state.rendering = false;
+  document.body.classList.remove('rendering');
   videoClock = null;
   finishRecording(state.request !== 'cancel');
 }
 
 function restoreAfterRecording() {
+  recStarting = false;
+  document.body.classList.remove('rendering');
   $('#map-wrap').classList.remove('recording');
   $('#map').removeAttribute('style');
   $('#rec-bar').hidden = true;
@@ -904,10 +1063,12 @@ async function finishRecording(save) {
   if (!recorder) return;
   const state = recState;
   // Frame-by-frame render in progress: let the loop stop after the current frame, then it calls back here.
-  if (state.rendering) { state.request = save ? 'save' : 'cancel'; return; }
+  // (A Discard already asked for is never turned back into a save.)
+  if (state.rendering) { if (state.request !== 'cancel') state.request = save ? 'save' : 'cancel'; return; }
   const rec = recorder;
   recorder = null;
   clearInterval(state.timer);
+  clearTimeout(state.finishTimer);
   if (fly.active) fly.stop(false);
   let blob = null;
   if (save) {
@@ -1015,19 +1176,23 @@ function removeFromList(t, name) {
 function renameList(from, to) {
   to = createList(to);
   if (!to || to === from) return;
-  for (const t of libraryTracks()) if (t.lists.includes(from)) updateTrack(t, { lists: [...new Set(t.lists.map((n) => (n === from ? to : n)))] });
-  settings.customLists = settings.customLists.filter((n) => n !== from);
-  if (settings.listFilter === from) settings.listFilter = to;
-  saveSettings();
-  refreshLibrary();
+  batch(() => {
+    for (const t of libraryTracks()) if (t.lists.includes(from)) updateTrack(t, { lists: [...new Set(t.lists.map((n) => (n === from ? to : n)))] });
+    settings.customLists = settings.customLists.filter((n) => n !== from);
+    if (settings.listFilter === from) settings.listFilter = to;
+    saveSettings();
+    refreshLibrary();
+  });
 }
 
 function deleteList(name) {
-  for (const t of libraryTracks()) if (t.lists.includes(name)) updateTrack(t, { lists: t.lists.filter((n) => n !== name) });
-  settings.customLists = settings.customLists.filter((n) => n !== name);
-  if (settings.listFilter === name) settings.listFilter = '';
-  saveSettings();
-  refreshLibrary();
+  batch(() => {
+    for (const t of libraryTracks()) if (t.lists.includes(name)) updateTrack(t, { lists: t.lists.filter((n) => n !== name) });
+    settings.customLists = settings.customLists.filter((n) => n !== name);
+    if (settings.listFilter === name) settings.listFilter = '';
+    saveSettings();
+    refreshLibrary();
+  });
 }
 
 function renderHikeLists(t) {
@@ -1083,7 +1248,7 @@ function bindLists() {
     const go = e.target.closest('[data-list]')?.dataset.list;
     const rm = e.target.closest('[data-remove]')?.dataset.remove;
     if (rm) removeFromList(selected, rm);
-    else if (go) { deselect(); setListFilter(go); }
+    else if (go) { deselect(); $('#search').value = ''; settings.statusFilter = 'all'; setListFilter(go); } // the whole list
   });
 }
 
@@ -1091,7 +1256,7 @@ function bindLists() {
 async function previewTrack(partial, { zoom = true, returnTo = null, previewLabel = '' } = {}) {
   const rec = {
     id: `preview-${newId()}`, addedAt: Date.now(), color: PALETTE[libraryTracks().length % PALETTE.length],
-    fileName: null, gpx: null, waypoints: [], ...partial,
+    fileName: null, hasGpx: false, waypoints: [], ...partial,
   };
   if (!hasGpsElevation(rec.points)) {
     try { rec.demEle = await sampleElevations(rec.points); rec.eleSource = 'dem'; } catch (e) { console.warn('Terrain elevation failed', e); }
@@ -1124,8 +1289,11 @@ async function openPath(info, opts = {}) {
   if (!info || tracing) return;
   tracing = true;
   const busy = setTimeout(() => toast('Tracing the trail\u2026'), 400);
+  const wasTool = tools?.active, wasSelected = selected;
+  const stillWanted = () => tools?.active === wasTool && selected === wasSelected; // not if the user moved on meanwhile
   try {
     const trace = await traceTrail(map, info);
+    if (!stillWanted()) return;
     if (!trace || trace.coords.length < 2) { toast('Could not trace that path', true); return; }
     const title = trace.name || `Unnamed ${trace.kind.toLowerCase()}`;
     const c = trace.coords[Math.floor(trace.coords.length / 2)];
@@ -1198,7 +1366,7 @@ async function openFromLink() {
       const fileName = decodeURIComponent(url.pathname.split('/').pop() || 'route.gpx');
       const [first] = parseTrackFile(text, fileName);
       // no title: it's derived from the name like on import ("Region - Name" → region + title)
-      await previewTrack({ ...first, format: detectFormat(fileName, text) || 'gpx', fileName, gpx: null, links: [{ label: 'Source file', url: url.href }] }, { previewLabel: 'Linked hike' });
+      await previewTrack({ ...first, format: detectFormat(fileName, text) || 'gpx', fileName, links: [{ label: 'Source file', url: url.href }] }, { previewLabel: 'Linked hike' });
       opened = true;
     } else if (h.id) {
       if (tracks.has(h.id)) { select(h.id); opened = true; }
@@ -1233,25 +1401,42 @@ function renderEmbedChip() {
 }
 
 /* ── Sync across devices ──────────────────────────── */
-let sync = null;
 let syncRemote = null;
 let syncState = { state: syncConfigured() ? 'signed-out' : 'off' };
+// The engine exists from the first moment (not in embeds), so every local change is noted for the next sync even
+// when the sync service can't be reached yet — it is connected to the service in initSync().
+const sync = syncConfigured() && !readHash().embed
+  ? new SyncEngine({
+    local: store,
+    onState: (st) => renderSync(st),
+    onRemoteChange: () => reloadFromStore(),
+    confirmAccountSwitch: async () => confirm('This device holds hikes from a different account.\n\nSign in anyway and add them to this account too?'),
+  })
+  : null;
 
+let syncWired = false;
 async function initSync() {
   renderSync(syncState);
-  if (!syncConfigured() || embedMode) return;
+  if (!sync) return;
   try {
     syncRemote = await new SupabaseRemote().init();
-    sync = new SyncEngine({ local: store, remote: syncRemote, onState: renderSync, onRemoteChange: reloadFromStore });
-    syncRemote.onAuth((user) => sync.handleUser(user));
-    await sync.handleUser(syncRemote.user);
-    window.addEventListener('online', () => sync.schedule(500));
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync.schedule(1500); });
-    setInterval(() => { if (document.visibilityState === 'visible') sync.schedule(0); }, 5 * 60e3);
   } catch (e) {
-    console.error('Sync unavailable', e);
-    renderSync({ state: 'error', error: 'Could not reach the sync service (offline?)' });
+    // Offline, or the sync library couldn't be downloaded. Keep working locally and try again later.
+    console.warn('Sync service not reachable yet', e);
+    renderSync({ state: navigator.onLine === false ? 'offline' : 'error', error: 'Could not reach the sync service — will keep trying' });
+    const retry = () => { window.removeEventListener('online', retry); clearTimeout(timer); initSync(); };
+    const timer = setTimeout(retry, 60e3);
+    window.addEventListener('online', retry);
+    return;
   }
+  sync.attach(syncRemote);
+  syncRemote.onAuth((user, event) => sync.handleUser(user, { signedOut: event === 'SIGNED_OUT' }));
+  await sync.handleUser(syncRemote.user);
+  if (syncWired) return;
+  syncWired = true;
+  window.addEventListener('online', () => sync.schedule(500));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync.schedule(1500); });
+  setInterval(() => { if (document.visibilityState === 'visible') sync.schedule(0); }, 5 * 60e3);
 }
 
 const ago = (ms) => {
@@ -1276,17 +1461,35 @@ function renderSync(st) {
   }
 }
 
-/** Pulled changes arrived: rebuild the in-memory library from storage and refresh what's on screen. */
-async function reloadFromStore() {
+/** Changes arrived from sync or another tab: rebuild the in-memory library from storage and refresh the screen. */
+let reloading = null;
+function reloadFromStore() {
+  // one at a time; a request during a reload runs once more afterwards
+  if (reloading) { reloading.again = true; return reloading.done; }
+  const state = (reloading = { again: false, done: null });
+  state.done = reloadNow().catch((e) => console.error('Reload failed', e)).then(() => {
+    reloading = null;
+    if (state.again) return reloadFromStore();
+  });
+  return state.done;
+}
+
+async function reloadNow() {
   const records = await store.getAllTracks();
   const ids = new Set(records.map((r) => r.id));
   let selectedChanged = false;
   for (const rec of records) {
     const prev = tracks.get(rec.id);
-    if (prev && (prev.updatedAt || 0) === (rec.updatedAt || 0)) continue;
-    const t = buildTrack(rec, prev);
+    if (prev && !prev.ephemeral && (prev.updatedAt || 0) === (rec.updatedAt || 0)) continue;
+    let t;
+    try { t = buildTrack(rec, prev); } catch (e) { console.warn('Skipping broken record', rec?.name, e); continue; }
+    // same route as before (only details changed): keep its geometry objects so nothing is recomputed or redrawn
+    if (prev && prev.points.length === t.points.length && prev.eleSource === t.eleSource && samePoints(prev.points, t.points)) {
+      t.points = prev.points;
+      if (prev.pts.length === t.pts.length) Object.assign(t, { pts: prev.pts, dist: prev.dist, rs: prev.rs });
+    }
     tracks.set(t.id, t);
-    if (selected?.id === t.id) selectedChanged = true;
+    if (selected?.id === t.id) { selected = t; selectedChanged = true; }
   }
   for (const [id, t] of [...tracks]) {
     if (t.ephemeral || ids.has(id)) continue;
@@ -1295,9 +1498,18 @@ async function reloadFromStore() {
   }
   refreshLibrary();
   if (selected && !selected.ephemeral) {
-    if (selectedChanged && !fly.active) select(selected.id, { zoom: false });
-    else loadPhotos(selected);
+    if (!selectedChanged) loadPhotos(selected);
+    else if (fly.active || recorder || !$('#edit-form').hidden) { renderDetail(selected); loadPhotos(selected); } // don't interrupt; just show the new details
+    else select(selected.id, { zoom: false, refresh: true });
   }
+}
+
+function samePoints(a, b) {
+  for (let i = 0; i < a.length; i += Math.max(1, Math.floor(a.length / 50))) {
+    if (a[i][0] !== b[i][0] || a[i][1] !== b[i][1] || a[i][2] !== b[i][2]) return false;
+  }
+  const i = a.length - 1;
+  return a[i][0] === b[i][0] && a[i][1] === b[i][1];
 }
 
 function openSyncDialog() {
@@ -1317,9 +1529,13 @@ function fitTracks(list, duration = 2200) {
   flyToBounds(map, b, { pitch: 35, bearing: 0, duration, padding: mapPadding() });
 }
 
+/** Room to leave around a route when framing it: the layers panel if it is open, small margins on a small map. */
 function mapPadding() {
-  const layersOpen = settings.layersOpen && !isMobile();
-  return { top: 70, bottom: 50, left: 70, right: layersOpen ? 270 : 70 };
+  const box = map.getContainer();
+  const w = box.clientWidth, h = box.clientHeight;
+  const layersOpen = !recorder && !$('#layers').classList.contains('collapsed') && !isMobile() && !embedMode && w > 760;
+  const side = Math.round(Math.min(70, w * 0.1));
+  return { top: Math.round(Math.min(70, h * 0.12)), bottom: Math.round(Math.min(50, h * 0.1)), left: side, right: layersOpen ? 270 : side };
 }
 
 /* ── Route colouring ──────────────────────────────── */
@@ -1348,26 +1564,44 @@ function onProgress(d) {
   profile.setProgress(d);
   hikerMarker.setLngLat(fly.posAt(d));
   if (!onMap(hikerMarker)) hikerMarker.addTo(map);
-  const p = d / selected.rs.total;
-  if (Math.abs(p - lastGradientP) > 0.0015 || p === 0 || p === 1) {
-    lastGradientP = p;
-    applyRouteGradient(p > 0 ? p : null);
-  }
+  progressGradient(d / selected.rs.total);
   updateReadout(d);
 }
 
+/* The travelled / still-to-go colouring of the route. Each change makes MapLibre redraw every terrain texture, so
+   it is refreshed a few times a second (the edge is a soft fade, see routeGradient) rather than on every step. */
+let gradientAt = -Infinity, gradientTimer = 0;
+function progressGradient(p) {
+  clearTimeout(gradientTimer);
+  const now = videoNow(); // video time while rendering frame by frame, so the video's cadence is even
+  const wait = (fly.playing ? 320 : 100) - (now - gradientAt);
+  if (wait <= 0 || p <= 0 || p >= 1 || Math.abs(p - lastGradientP) > 0.05) {
+    gradientAt = now;
+    lastGradientP = p;
+    applyRouteGradient(p > 0 ? p : null);
+  } else if (videoClock == null) {
+    gradientTimer = setTimeout(() => { if (selected && fly.rs) progressGradient(fly.d / fly.total); }, wait); // lands exactly when it stops
+  }
+}
+
+const readoutEls = {};
+/** Set a readout's text only when it changes (this runs every flythrough frame). */
+function setReadout(id, text) {
+  const node = (readoutEls[id] ||= { el: $(id), text: null });
+  if (node.text !== text) { node.text = text; node.el.textContent = text; }
+}
 function updateReadout(d) {
   if (!selected) return;
-  $('#ro-dist').textContent = km(d);
+  setReadout('#ro-dist', km(d));
   if (selected.rs.hasEle) {
-    $('#ro-ele').textContent = fmtEle(profile.eleAt(d));
+    setReadout('#ro-ele', fmtEle(profile.eleAt(d)));
     const g = profile.gradeAt(d);
-    $('#ro-grade').textContent = `${g >= 0 ? '↗' : '↘'} ${Math.abs(Math.round(g * 100))}%`;
+    setReadout('#ro-grade', `${g >= 0 ? '↗' : '↘'} ${Math.abs(Math.round(g * 100))}%`);
   } else {
-    $('#ro-ele').textContent = '';
-    $('#ro-grade').textContent = '';
+    setReadout('#ro-ele', '');
+    setReadout('#ro-grade', '');
   }
-  $('#ro-time').textContent = selected.rs.times ? fmtClock(fly.rs ? fly.timeAt(d) : selected.rs.times[0]) : '';
+  setReadout('#ro-time', selected.rs.times ? fmtClock(fly.rs ? fly.timeAt(d) : selected.rs.times[0]) : '');
 }
 
 let layersBeforeFly = null;
@@ -1384,6 +1618,12 @@ function onFlyState({ playing, active }) {
   }
   $('#btn-exit-fly').hidden = !active;
   $('#fly-hint').hidden = !active;
+  if (active) {
+    // fold the map credits down to their ⓘ button for a clear view (they open again with a tap)
+    const credits = document.querySelector('.maplibregl-ctrl-attrib.maplibregl-compact');
+    credits?.classList.remove('maplibregl-compact-show');
+    credits?.removeAttribute('open');
+  }
   $('#map-tooltip').hidden = true;
   if (active) hoverMarker.remove();
 }
@@ -1415,7 +1655,7 @@ function nearestDistance(t, lngLat) {
  */
 function startPinAt(pt) {
   if (!map.getTerrain()) {
-    const f = map.queryRenderedFeatures(pt, { layers: ['starts'] })[0];
+    const f = map.queryRenderedFeatures(pt, { layers: ['starts'] }).find((x) => mapTrackIds.has(x.properties.id));
     return f ? tracks.get(f.properties.id) : null;
   }
   const z = map.getZoom();
@@ -1437,17 +1677,24 @@ function startPinAt(pt) {
 function bindMapEvents() {
   const tip = $('#map-tooltip');
   const canvas = map.getCanvas();
-  const query = (pt, layer) => (map.getLayer(layer) ? map.queryRenderedFeatures(pt, { layers: [layer] }) : []);
+  // Lines are hit-tested with a small box around the pointer on the visible layers (no invisible "hit" layers
+  // for the map to build and drape).
+  const near = (pt, r, layers) => map.queryRenderedFeatures([[pt.x - r, pt.y - r], [pt.x + r, pt.y + r]], { layers: layers.filter((id) => map.getLayer(id)) });
 
-  const hitAt = (pt) => {
+  let lastPath = null; // the path lookup is the costly one: reuse it while the pointer barely moves
+  const hitAt = (pt, fresh = false) => {
     if (fly.active) return null;
-    if (selected && query(pt, 'sel-hit').length) return { kind: 'route' }; // the open hike: scrub along it
+    if (selected && near(pt, 10, ['sel-casing']).length) return { kind: 'route' }; // the open hike: scrub along it
     if (!tools?.active) {
-      const t = startPinAt(pt) || tracks.get(query(pt, 'tracks-hit')[0]?.properties.id);
+      const line = () => near(pt, 8, ['tracks-line', 'tracks-line-planned']).find((f) => mapTrackIds.has(f.properties.id));
+      const t = startPinAt(pt) || tracks.get(line()?.properties.id);
       if (t) return { kind: 'hike', t };
     }
-    if (tools?.active !== 'plan' && query(pt, 'osm-paths-hit').length) {
-      const info = pathAt(map, pt);
+    if (tools?.active !== 'plan') {
+      const now = performance.now();
+      const reuse = !fresh && lastPath && now - lastPath.at < 150 && Math.hypot(pt.x - lastPath.x, pt.y - lastPath.y) < 8;
+      const info = reuse ? lastPath.info : pathAt(map, pt);
+      if (!reuse) lastPath = { at: now, x: pt.x, y: pt.y, info };
       if (info) return { kind: 'path', info };
     }
     return null;
@@ -1469,7 +1716,16 @@ function bindMapEvents() {
     tip.hidden = false;
   };
 
+  // Hit-testing queries the map (and, in 3D, the terrain) — once per frame is plenty, and not at all while the
+  // map is being dragged or animated.
+  let pendingMove = null;
   map.on('mousemove', (e) => {
+    if (map.isMoving()) return;
+    const first = !pendingMove;
+    pendingMove = e;
+    if (first) requestAnimationFrame(() => { const ev = pendingMove; pendingMove = null; if (!map.isMoving()) hover(ev); });
+  });
+  const hover = (e) => {
     const hit = hitAt(e.point);
     if (!hit || hit.kind !== over) leave();
     if (!hit) return;
@@ -1489,11 +1745,11 @@ function bindMapEvents() {
       const kind = info.cls === 'track' ? 'Track' : info.sub === 'steps' ? 'Steps' : 'Path';
       showTip(`<b>${esc(info.name || 'Unnamed path')}</b> <span class="muted">· ${kind} · click to open</span>`, e.point);
     }
-  });
+  };
   map.on('mouseout', leave);
 
   map.on('click', (e) => {
-    const hit = hitAt(e.point);
+    const hit = hitAt(e.point, true);
     if (!hit) return;
     if (hit.kind === 'route') fly.seek(nearestDistance(selected, e.lngLat)); // sets the flythrough start point
     else if (hit.kind === 'hike') select(hit.t.id);
@@ -1544,11 +1800,13 @@ function bindLayerPanel() {
   const rng = $('#rng-exag'), out = $('#out-exag');
   rng.value = settings.exaggeration;
   out.textContent = `${Number(settings.exaggeration).toFixed(1)}×`;
+  let exagFrame = 0;
   rng.addEventListener('input', () => {
     settings.exaggeration = parseFloat(rng.value);
     out.textContent = `${settings.exaggeration.toFixed(1)}×`;
-    setExaggeration(map, settings.exaggeration);
-    saveSettings();
+    // changing it rebuilds the 3D terrain: once per frame is enough while the slider is dragged
+    cancelAnimationFrame(exagFrame);
+    exagFrame = requestAnimationFrame(() => { setExaggeration(map, settings.exaggeration); saveSettings(); });
   });
 
   const panel = $('#layers');
@@ -1566,22 +1824,37 @@ function bindLayerPanel() {
 
 /* ── UI bindings ──────────────────────────────────── */
 function bindUI() {
+  bindList();
   $('#btn-add').addEventListener('click', () => $('#file-input').click());
   $('#file-input').addEventListener('change', (e) => { importFiles(e.target.files); e.target.value = ''; });
   $('#btn-restore').addEventListener('click', () => $('#restore-input').click());
   $('#restore-input').addEventListener('change', async (e) => {
     const f = e.target.files[0];
     e.target.value = '';
-    if (f) restoreBackup(await f.text(), f.name);
+    if (!f) return;
+    try { await restoreBackup(await f.text(), f.name); } catch (err) { console.error(err); toast(`Couldn't restore ${f.name} (${err.message || err})`, true); }
   });
   $('#btn-backup').addEventListener('click', async () => {
-    if (!libraryTracks().length) return toast('Nothing to back up yet');
-    const photos = await store.getAllPhotos().catch(() => []);
-    const json = await makeBackup(libraryTracks(), photos);
-    downloadFile(`hike3d-backup-${todayIso()}.json`, json, 'application/json');
-    toast(`Backup downloaded · ${tracks.size} hikes${photos.length ? `, ${photos.length} photos` : ''} · ${(json.length / 1e6).toFixed(1)} MB`);
+    const hikes = libraryTracks();
+    if (!hikes.length) return toast('Nothing to back up yet');
+    const busy = progressToast('Preparing the backup…');
+    try {
+      const [photos, files] = await Promise.all([store.getAllPhotos().catch(() => []), store.getAllFiles().catch(() => new Map())]);
+      const blob = await makeBackup(hikes, photos, files);
+      downloadFile(`hike3d-backup-${todayIso()}.json`, blob);
+      toast(`Backup downloaded · ${hikes.length} hikes${photos.length ? `, ${photos.length} photos` : ''} · ${(blob.size / 1e6).toFixed(1)} MB`);
+    } catch (e) {
+      console.error(e);
+      toast(`Backup failed: ${e.message || e}`, true);
+    } finally {
+      busy.done();
+    }
   });
-  $('#btn-stats').addEventListener('click', () => { if (selected) deselect(); showView(view === 'stats' ? 'library' : 'stats'); });
+  $('#btn-stats').addEventListener('click', () => {
+    if (tools?.active) tools.close(); // a tool left running without its panel can't be reached any more
+    if (selected) deselect();
+    showView(view === 'stats' ? 'library' : 'stats');
+  });
   $('#btn-stats-back').addEventListener('click', () => showView('library'));
 
   $('#search').addEventListener('input', () => { renderList(); updateMapTracks(); });
@@ -1617,9 +1890,10 @@ function bindUI() {
     if (!tag) return;
     $('#search').value = tag;
     settings.statusFilter = 'all';
+    settings.listFilter = ''; // every hike with this tag, whatever list was open
+    saveSettings();
     deselect();
-    renderList();
-    updateMapTracks();
+    refreshLibrary();
   });
   $('#d-elev-src').addEventListener('click', (e) => {
     const b = e.target.closest('[data-ele]');
@@ -1630,6 +1904,7 @@ function bindUI() {
   $('#btn-sync-send').addEventListener('click', async () => {
     const email = $('#sync-email').value.trim();
     if (!/^\S+@\S+\.\S+$/.test(email)) return toast('Enter your email address', true);
+    if (!syncRemote) return toast('The sync service isn’t reachable right now — check your connection and try again', true);
     const btn = $('#btn-sync-send');
     btn.disabled = true;
     try {
@@ -1644,6 +1919,7 @@ function bindUI() {
     }
   });
   $('#btn-sync-verify').addEventListener('click', async () => {
+    if (!syncRemote) return toast('The sync service isn’t reachable right now — check your connection and try again', true);
     try {
       await syncRemote.verifyCode($('#sync-email').value.trim(), $('#sync-code').value.trim());
       toast('Signed in \u2014 syncing your hikes');
@@ -1651,9 +1927,17 @@ function bindUI() {
       toast(`That code didn\u2019t work: ${e.message}`, true);
     }
   });
+  const enterClicks = (input, button) => $(input).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $(button).click(); } });
+  enterClicks('#sync-email', '#btn-sync-send');
+  enterClicks('#sync-code', '#btn-sync-verify');
   $('#btn-sync-now').addEventListener('click', () => sync?.syncNow());
   $('#btn-sync-out').addEventListener('click', async () => {
-    await syncRemote?.signOut();
+    try {
+      await syncRemote?.signOut();
+    } catch (e) {
+      return toast(`Couldn\u2019t sign out: ${e.message || e}`, true);
+    }
+    await sync?.handleUser(null, { signedOut: true });
     toast('Signed out \u2014 your hikes stay on this device');
     renderSync({ state: 'signed-out', user: null });
   });
@@ -1678,12 +1962,14 @@ function bindUI() {
   $('#btn-exit-fly').addEventListener('click', () => fly.stop(true));
   $('#btn-zoom').addEventListener('click', () => { fly.stop(false); selected && zoomToTrack(selected); });
 
-  $('#btn-download').addEventListener('click', () => {
-    if (!selected) return;
-    const name = (selected.fileName || selected.title).replace(/\.[^.]+$/, '');
+  $('#btn-download').addEventListener('click', async () => {
+    const t = selected;
+    if (!t) return;
+    // only a real file name has an extension to strip ("St. Mary's Loop" must not become "St")
+    const name = (t.fileName ? t.fileName.replace(/\.[^.]+$/, '') : t.title).replace(/[\\/:*?"<>|]/g, '_');
     // Keep the original file when it's GPX and elevation wasn't swapped; otherwise export what's shown.
-    const text = selected.gpx && selected.eleSource !== 'dem' ? selected.gpx : toGPX(selected);
-    downloadFile(`${name}.gpx`, text, 'application/gpx+xml');
+    const original = t.hasGpx && t.eleSource !== 'dem' ? await store.getFile(t.id).catch(() => null) : null;
+    downloadFile(`${name}.gpx`, original || toGPX(t), 'application/gpx+xml');
   });
   $('#btn-delete').addEventListener('click', async () => {
     if (!selected) return;
@@ -1713,14 +1999,20 @@ function bindUI() {
 
   // Keyboard
   window.addEventListener('keydown', (e) => {
-    if (e.target instanceof Element && e.target.closest('input, select, textarea')) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest('input, select, textarea, [contenteditable]')) return; // typing
+    if (document.querySelector('dialog[open]') || recState?.rendering) return;
     if (tools?.active) {
       if (e.key === 'Escape') tools.close();
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); tools.undo(); }
       return;
     }
     if (!selected) return;
-    if (e.code === 'Space') { e.preventDefault(); fly.toggle(); }
+    if (e.code === 'Space') {
+      if (target?.closest('button, a, .trk')) return; // Space belongs to the focused button or list row
+      e.preventDefault();
+      fly.toggle();
+    }
     else if (e.key === 'Escape' && fly.active) fly.stop(true);
     else if (fly.active && e.key === 'ArrowRight') fly.seek(fly.d + fly.total * 0.02);
     else if (fly.active && e.key === 'ArrowLeft') fly.seek(fly.d - fly.total * 0.02);
@@ -1735,6 +2027,14 @@ function toast(msg, isError = false) {
   setTimeout(() => t.remove(), isError ? 6000 : 3200);
 }
 
+/** A toast that stays until done() — for work that takes a while. */
+function progressToast(msg) {
+  const t = el('div', 'toast progress');
+  t.textContent = msg;
+  $('#toasts').appendChild(t);
+  return { update: (m) => { t.textContent = m; }, done: () => t.remove() };
+}
+
 /* ── Boot ─────────────────────────────────────────── */
 async function init() {
   if (readHash().embed) enterEmbedMode();
@@ -1744,7 +2044,22 @@ async function init() {
   bindLists();
   if (embedMode) $('#layers').classList.add('collapsed'); // after bindLayerPanel, which restores the saved state
   onFlyState({ playing: false, active: false });
-  const [records] = await Promise.all([store.getAllTracks().catch(() => []), mapLoaded]);
+  if (!embedMode) showCachedList(); // instantly, from last time
+  // The library list doesn't need the map: show it as soon as storage answers, the map catches up.
+  performance.mark('h3d:init');
+  const records = await recordsLoading;
+  performance.mark('h3d:records');
+  for (const rec of records) {
+    try { const t = buildTrack(rec); tracks.set(t.id, t); } catch (e) { console.warn('Skipping broken record', rec?.name, e); }
+  }
+  refreshLibrary();
+  performance.mark('h3d:library'); // the real list is on screen
+  if (pendingOpen && tracks.has(pendingOpen) && location.hash.length <= 1) select(pendingOpen);
+  pendingOpen = null;
+  await mapLoaded;
+  performance.mark('h3d:map');
+  updateMapTracks();
+  if (selected) { setSelectedData(map, selected); applyRouteGradient(null); } // a hike opened before the map was ready
   bindMapEvents();
   tools = initTools({
     map, fly, profile, settings, saveSettings, toast, segmented, downloadFile, addTrack, isMobile, previewTrack, openPath,
@@ -1752,17 +2067,18 @@ async function init() {
     leaveSelection: () => { if (selected) deselect(); if (view === 'stats') showView('library'); },
     setTrailsOverlay: (on) => { const c = $('#chk-trails'); if (c.checked !== on) c.click(); },
   });
-  for (const rec of records) {
-    try { const t = buildTrack(rec); tracks.set(t.id, t); } catch (e) { console.warn('Skipping broken record', rec?.name, e); }
-  }
-  refreshLibrary();
   const linked = location.hash.length > 1 && (await openFromLink());
-  if (!linked) {
+  // Start where you left off; only the very first visit flies in from the globe to show every hike.
+  if (!linked && !selected && !hadSavedView) {
     const { shown } = filteredTracks();
     if (shown.length && !embedMode) fitTracks(shown, 3000);
   }
+  rememberView();
   window.addEventListener('hashchange', () => { if (!ignoreHashChange) openFromLink(); });
   initSync();
+  // Another tab of the app (or the installed app) changed the library: pick it up here too.
+  let otherTab = 0;
+  store.onOtherTabChange(() => { clearTimeout(otherTab); otherTab = setTimeout(reloadFromStore, 400); });
   if (!embedMode && !(await store.isPersistent())) toast('Browser storage unavailable — hikes will not be saved between visits', true);
 
   // Installable app + offline support
@@ -1791,5 +2107,9 @@ async function init() {
     },
   };
 }
+
+// MapLibre cancels tile downloads it no longer needs; those cancellations surface as unhandled "AbortError"
+// rejections. They're expected — keep them out of the console so real errors stand out.
+window.addEventListener('unhandledrejection', (e) => { if (e.reason?.name === 'AbortError') e.preventDefault(); });
 
 init();

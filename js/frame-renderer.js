@@ -14,11 +14,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class FrameRenderer {
   /** drawOverlay(ctx, width, height, cssToPx) is called after each map frame is copied. */
-  constructor(map, drawOverlay, { fps = 30, maxLongSide = 1920 } = {}) {
+  constructor(map, drawOverlay, { fps = 30, maxLongSide = 1920, expectedSeconds = 120 } = {}) {
     this.map = map;
     this.drawOverlay = drawOverlay;
     this.fps = fps;
     this.maxLongSide = maxLongSide;
+    this.expectedSeconds = expectedSeconds;
+    this._tileWait = 3000; // ms a frame may wait for its map tiles
+    this._slowFrames = 0;
     this.frames = 0;
     this.recording = false;
   }
@@ -32,7 +35,10 @@ export class FrameRenderer {
     this.cssToPx = this.canvas.width / this.map.getContainer().clientWidth;
     const { width, height } = this.canvas;
 
-    const bitrate = width * height > 1.5e6 ? 16e6 : 8e6;
+    // The whole video is held in memory until it is saved: keep it under ~600 MB by lowering the bitrate for
+    // long renders (a 4-minute flythrough at quarter speed is 16 minutes of video).
+    const budget = (600e6 * 8) / Math.max(30, this.expectedSeconds);
+    const bitrate = Math.max(3e6, Math.min(width * height > 1.5e6 ? 14e6 : 8e6, budget));
     let config = null, muxCodec = null;
     for (const [codec, mux] of CODECS) {
       const c = { codec, width, height, bitrate, framerate: this.fps, latencyMode: 'quality' };
@@ -80,10 +86,13 @@ export class FrameRenderer {
     const map = this.map;
     map.redraw();
     const t0 = performance.now();
-    while (!map.areTilesLoaded() && performance.now() - t0 < 3000) {
+    while (!map.areTilesLoaded() && performance.now() - t0 < this._tileWait) {
       await sleep(25);
       map.redraw();
     }
+    // A tile server that isn't answering would make every frame wait the full time (hours for one video):
+    // after a run of such frames, stop waiting long for it. Recovers as soon as tiles arrive in time again.
+    if (performance.now() - t0 >= this._tileWait) { if (++this._slowFrames >= 5) this._tileWait = 250; } else { this._slowFrames = 0; this._tileWait = 3000; }
     // Copy straight after the synchronous redraw, while the WebGL buffer still holds this frame.
     const { ctx, canvas } = this;
     ctx.fillStyle = '#dfe7ec'; // haze colour: video has no transparency, and unloaded far terrain would be black

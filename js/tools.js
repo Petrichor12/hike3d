@@ -8,6 +8,7 @@ import { namedPathsInView } from './osmtrails.js';
 import { HikeRecorder } from './gps.js';
 import { cumulativeDistances, computeStats, resample, fmtDist, fmtEle, fmtDuration } from './geo.js';
 import { toGPX } from './gpx.js';
+import { addDrapedLayer, ROUTE_SOURCE } from './map.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -24,8 +25,9 @@ export function initTools(ctx) {
   };
 
   /* ── Extra map layers ─────────────────────────── */
-  map.addSource('live', { type: 'geojson', data: EMPTY });
-  map.addLayer({ id: 'live-line', type: 'line', source: 'live', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#e5484d', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3, 15, 5], 'line-opacity': 0.95 } });
+  // (hidden until there is something to draw: a visible layer keeps its source in MapLibre's per-frame work)
+  map.addSource('live', { type: 'geojson', data: EMPTY, ...ROUTE_SOURCE });
+  addDrapedLayer(map, { id: 'live-line', type: 'line', source: 'live', layout: { visibility: 'none', 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#e5484d', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3, 15, 5], 'line-opacity': 0.95 } });
 
   const geolocate = new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true, showAccuracyCircle: true });
   map.addControl(geolocate, 'bottom-right');
@@ -194,12 +196,12 @@ export function initTools(ctx) {
     if (tool !== 'trails') return;
     const status = $('#trails-status');
     const z = map.getZoom();
+    trailsCtrl?.abort(); // whatever was being fetched is for an older view
     if (z < 8.5) {
       status.textContent = 'Zoom in closer to see the trails here.';
       $('#trail-list').innerHTML = '';
       return;
     }
-    trailsCtrl?.abort();
     trailsCtrl = new AbortController();
     status.textContent = 'Looking for trails…';
     const b = map.getBounds();
@@ -232,20 +234,25 @@ export function initTools(ctx) {
 
   async function findTrailsAt(point) {
     // OSM paths under the click are opened by the app's own path handler.
-    if (map.queryRenderedFeatures([[point.x - 6, point.y - 6], [point.x + 6, point.y + 6]], { layers: ['osm-paths-hit'] }).length) return;
+    if (map.queryRenderedFeatures([[point.x - 9, point.y - 9], [point.x + 9, point.y + 9]], { layers: ['osm-paths'] }).length) return;
     const pad = 10;
     const sw = map.unproject([point.x - pad, point.y + pad]), ne = map.unproject([point.x + pad, point.y - pad]);
+    const mine = ++openSeq;
     try {
       const hits = await listTrails([[sw.lng, sw.lat], [ne.lng, ne.lat]], { limit: 5 });
+      if (mine !== openSeq || tool !== 'trails') return; // something else was opened meanwhile
       if (hits.length) openRoute(hits[0].id);
     } catch { /* ignore: clicking empty map */ }
   }
+
+  let openSeq = 0; // the latest "open this" request; slower, older answers are dropped
 
   $('#trail-list').addEventListener('click', (e) => {
     const li = e.target.closest('.trail-item');
     if (!li) return;
     if (li.dataset.kind === 'route') openRoute(+li.dataset.id);
     else {
+      openSeq++;
       const pth = pathResults[+li.dataset.i];
       if (pth) ctx.openPath({ name: pth.name, lngLat: pth.at }, { returnTo: 'trails' });
     }
@@ -253,9 +260,11 @@ export function initTools(ctx) {
 
   /** Open a waymarked route as a full hike page (preview until saved). */
   async function openRoute(id) {
+    const mine = ++openSeq;
     toast('Loading trail…');
     let details;
-    try { details = await trailDetails(id); } catch { toast('Could not load this trail', true); return; }
+    try { details = await trailDetails(id); } catch { if (mine === openSeq) toast('Could not load this trail', true); return; }
+    if (mine !== openSeq || tool !== 'trails') return; // the user opened something else, or left the tool
     const info = describeTrail(details);
     if ((info.length || 0) > 400000) { toast(`${info.name} is a long-distance route — too long to open as one hike. Plan a section with the route planner.`, true); return; }
     const coords = trailCoords(details);
@@ -271,7 +280,8 @@ export function initTools(ctx) {
 
   /* ── GPS recording ────────────────────────────── */
   let gpsTimer = 0;
-  const gps = new HikeRecorder({ onUpdate: renderGps, onError: (m) => { $('#gps-status').textContent = m; } });
+  let liveDrawn = -1; // points in the line last sent to the map
+  const gps = new HikeRecorder({ onUpdate: renderGps });
   const bar = $('#gps-bar');
 
   function renderGps() {
@@ -285,13 +295,24 @@ export function initTools(ctx) {
     $('#gps-dist').textContent = `${(gps.distance / 1000).toFixed(2)} km`;
     const fix = gps.lastFix;
     $('#gps-alt').textContent = fix?.altitude != null ? fmtEle(fix.altitude) : '';
-    if (st === 'recording') {
+    // A GPS problem stays on show until a good fix arrives (it used to be overwritten within a second).
+    if (gps.error) {
+      $('#gps-status').textContent = gps.error;
+    } else if (st === 'recording') {
       $('#gps-status').textContent = !fix ? 'Waiting for GPS…' : fix.accuracy > 40 ? `Weak GPS (±${Math.round(fix.accuracy)} m)` : `±${Math.round(fix.accuracy)} m`;
     } else if (st === 'paused') {
       $('#gps-status').textContent = gps.points.length ? 'Paused' : 'Paused · no points yet';
     }
+    $('#gps-status').classList.toggle('warn', !!gps.error);
     $('#btn-gps-pause').textContent = st === 'recording' ? 'Pause' : 'Resume';
-    map.getSource('live')?.setData(gps.points.length > 1 ? { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: gps.points.map((p) => [p[0], p[1]]) } } : EMPTY);
+    // Redraw the recorded line only when a point was added (not every second), and keep its layer out of the
+    // map's work while there is nothing to draw.
+    const n = gps.points.length;
+    if (n !== liveDrawn) {
+      liveDrawn = n;
+      map.getSource('live')?.setData(n > 1 ? { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: gps.points.map((p) => [p[0], p[1]]) } } : EMPTY);
+      if (map.getLayer('live-line')) map.setLayoutProperty('live-line', 'visibility', n > 1 ? 'visible' : 'none');
+    }
     clearInterval(gpsTimer);
     if (st === 'recording') gpsTimer = setInterval(renderGps, 1000);
   }
@@ -301,7 +322,8 @@ export function initTools(ctx) {
     if (!window.isSecureContext) return toast('GPS needs the site to be served over https', true);
     if (gps.start()) {
       toast('Recording started — keep this page open; the screen stays on while recording');
-      try { geolocate.trigger(); } catch { /* control not ready */ }
+      // show "my location" too — unless it is already on (trigger() would switch it off again)
+      try { if (!geolocate._watchState || geolocate._watchState === 'OFF') geolocate.trigger(); } catch { /* control not ready */ }
     }
   });
   $('#btn-gps-pause').addEventListener('click', () => (gps.state === 'recording' ? gps.pause() : gps.start()));
@@ -310,14 +332,23 @@ export function initTools(ctx) {
     gps.discard();
     toast('Recording discarded');
   });
+  let finishing = false;
   $('#btn-gps-finish').addEventListener('click', async () => {
-    const pts = gps.finish();
-    if (pts.length < 2) return toast('Not enough GPS points to save a hike', true);
-    const when = new Date(pts[0][3]);
-    const title = `Recorded hike ${when.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`;
-    if (tool) close();
-    await ctx.addTrack({ name: title, title, region: '', desc: 'Recorded with Hike3D', format: 'recorded', points: pts, waypoints: [] });
-    toast(`Saved “${title}” — ${fmtDist(cumulativeDistances(pts).at(-1))}`);
+    if (finishing) return;
+    const pts = [...gps.stop()]; // paused; the crash-safe copy stays until the hike is stored
+    if (pts.length < 2) { gps.clear(); return toast('Not enough GPS points to save a hike', true); }
+    finishing = true;
+    try {
+      const when = new Date(pts[0][3]);
+      const title = `Recorded hike ${when.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+      if (tool) close();
+      const saved = await ctx.addTrack({ name: title, title, region: '', desc: 'Recorded with Hike3D', format: 'recorded', points: pts, waypoints: [] }, { mustSave: true });
+      if (!saved) return toast('Couldn’t store the hike — the recording is kept. Free up browser storage and press Finish again.', true);
+      gps.clear();
+      toast(`Saved “${title}” — ${fmtDist(cumulativeDistances(pts).at(-1))}`);
+    } finally {
+      finishing = false;
+    }
   });
 
   const saved = HikeRecorder.saved();

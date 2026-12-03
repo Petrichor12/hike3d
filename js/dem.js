@@ -20,7 +20,7 @@ function loadTile(z, x, y) {
     })();
     p.catch(() => cache.delete(key));
     cache.set(key, p);
-    if (cache.size > 300) cache.delete(cache.keys().next().value);
+    if (cache.size > 64) cache.delete(cache.keys().next().value); // ~17 MB of decoded tiles at most
   }
   return cache.get(key);
 }

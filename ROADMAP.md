@@ -75,6 +75,23 @@
 - Public profile / collection page of selected hikes
 - Keyed tile provider (MapTiler/Stadia) if the site gets real traffic
 
+## ✅ Audit: speed, movement and bug fixes (December 2026)
+
+A full review of the code, measured with a 240-hike test library.
+
+- **3D movement:** about twice the frame rate when panning in 3D (single terrain pass, lighter terrain tiles, cheap scale bar). Dragging no longer shifts the view when you let go. Views opened by a click (a hike, a search result) land where they were meant to even when the terrain loads late.
+- **Flythrough:** about twice the frame rate and no long stalls (no per-pin GPU read-backs, cached terrain bookkeeping, route colouring refreshed a few times a second with a soft edge). Leaving the flythrough no longer makes the camera hop forward. Works with touch on phones.
+- **Library with hundreds of hikes:** opening, closing or ticking off a hike is instant instead of freezing for up to a second; the list appears at once on start-up; importing shows progress.
+- **Sync:** rewritten to pull and merge before pushing (see README → Sync across devices → How), with simulated-device tests in `tests/`.
+- **Storage:** compact point format, original files stored separately, changes shared between tabs.
+- **Fixes:** previews no longer saved by accident, video start/stop edge cases, phone layout of the flythrough bar, place-search and trail-finder races, planner Reverse + Back to start, GPS recorder error messages and safer Finish, keyboard shortcuts stealing Space from buttons, and more.
+
+### Known limits after the audit
+- 3D frame rate is bounded by MapLibre's terrain rendering on integrated graphics (roughly 25–35 fps on a mid-range laptop at full-screen size).
+- Routes that cross the 180° meridian are not handled (framing and flythrough go the long way round).
+- Tracing a path from the map in a steeply tilted view can stop early; flatten the view for long traces.
+- Sync still relies on each device's clock for "latest edit wins".
+
 ## Notes / known issues
 
 - **MapLibre 5.24 terrain bugs:** animated moves left the camera inside mountains. Small guarded patches live in `patchTerrainEaseElevation()` in `js/map.js`. Re-test the 3D camera if you upgrade MapLibre.

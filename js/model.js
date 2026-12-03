@@ -12,8 +12,9 @@ export const STATUSES = {
 /** Fields persisted in IndexedDB and in backups. Everything else on a track is derived. */
 const FIELDS = [
   'id', 'name', 'title', 'region', 'desc', 'notes', 'tags', 'status', 'completedOn',
-  'fileName', 'format', 'color', 'addedAt', 'updatedAt', 'gpx', 'points', 'waypoints', 'eleSource', 'demEle', 'links', 'lists',
+  'fileName', 'format', 'color', 'addedAt', 'updatedAt', 'hasGpx', 'points', 'waypoints', 'eleSource', 'demEle', 'links', 'lists',
 ];
+// hasGpx: the original GPX file's text is kept on this device (store.getFile) — it is not part of the record.
 
 const pad = (n) => String(n).padStart(2, '0');
 /** Local calendar date (YYYY-MM-DD) for a timestamp. */
@@ -52,12 +53,20 @@ export function normalizeRecord(rec) {
   r.completedOn = r.completedOn || null;
   r.eleSource = r.eleSource === 'dem' && Array.isArray(r.demEle) ? 'dem' : 'gpx';
   r.format = r.format || 'gpx';
+  r.hasGpx = !!r.hasGpx;
+  delete r.gpx; // older records/backups carried the file text inline; callers move it to the file store first
+  if (typeof r.color !== 'string' || !/^#[0-9a-f]{3,8}$/i.test(r.color)) r.color = PALETTE[0]; // only ever a hex colour
   r.addedAt = r.addedAt || Date.now();
   r.updatedAt = r.updatedAt || r.addedAt;
   return r;
 }
 
-export const hasGpsElevation = (points) => points.filter((p) => p[2] != null).length >= points.length * 0.5;
+/** Does the file carry usable elevation? (All zeros — e.g. KML "lon,lat,0" — is a placeholder, not elevation.) */
+export function hasGpsElevation(points) {
+  let known = 0, nonZero = false;
+  for (const p of points) if (p[2] != null) { known++; if (p[2] !== 0) nonZero = true; }
+  return nonZero && known >= points.length * 0.5;
+}
 
 /** Points with the elevation source the user picked (GPS from the file, or sampled from the terrain model). */
 export function effectivePoints(rec) {
@@ -94,10 +103,28 @@ const blobToDataURL = (b) => new Promise((resolve, reject) => {
 });
 const dataURLToBlob = async (u) => (await fetch(u)).blob();
 
-/** Whole library as one JSON string. Photos are embedded as data URLs (they're already resized to ≤1600 px). */
-export async function makeBackup(tracks, photos = []) {
-  const ph = await Promise.all(photos.map(async (p) => ({ ...p, image: await blobToDataURL(p.image), thumb: await blobToDataURL(p.thumb) })));
-  return JSON.stringify({ app: 'hike3d', version: 3, exportedAt: new Date().toISOString(), tracks: tracks.map(toRecord), photos: ph });
+/**
+ * Whole library as a Blob of JSON. Photos are embedded as data URLs (they're already resized to ≤1600 px);
+ * `files` (id → original GPX text) is folded back into the records. Built in pieces, one photo at a time, so a
+ * photo-heavy library doesn't have to fit in a single string or in memory twice.
+ */
+export async function makeBackup(tracks, photos = [], files = new Map()) {
+  const parts = [`{"app":"hike3d","version":3,"exportedAt":${JSON.stringify(new Date().toISOString())},"tracks":[`];
+  tracks.forEach((t, i) => {
+    const rec = toRecord(t);
+    const gpx = files.get(t.id);
+    if (typeof gpx === 'string') rec.gpx = gpx;
+    parts.push((i ? ',' : '') + JSON.stringify(rec));
+  });
+  parts.push('],"photos":[');
+  let n = 0;
+  for (const p of photos) {
+    if (!(p.image instanceof Blob)) continue;
+    const item = { ...p, image: await blobToDataURL(p.image), thumb: await blobToDataURL(p.thumb instanceof Blob ? p.thumb : p.image) };
+    parts.push((n++ ? ',' : '') + JSON.stringify(item));
+  }
+  parts.push(']}');
+  return new Blob(parts, { type: 'application/json' });
 }
 
 export async function parseBackup(text) {

@@ -14,6 +14,7 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Document-Policy", "js-profiling")  # lets the JS Self-Profiling API run locally (perf work)
         super().end_headers()
 
     def log_message(self, fmt, *args):  # quieter console

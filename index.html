@@ -15,9 +15,36 @@
   <meta property="og:type" content="website" />
   <meta property="og:image" content="icons/icon-512.png" />
   <meta name="twitter:card" content="summary" />
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css" />
+  <link rel="preconnect" href="https://unpkg.com" crossorigin />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css" crossorigin />
   <link rel="stylesheet" href="css/style.css" />
-  <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
+  <!-- the app's modules, fetched together instead of one import level at a time -->
+  <link rel="modulepreload" href="js/map.js" />
+  <link rel="modulepreload" href="js/geo.js" />
+  <link rel="modulepreload" href="js/gpx.js" />
+  <link rel="modulepreload" href="js/formats.js" />
+  <link rel="modulepreload" href="js/model.js" />
+  <link rel="modulepreload" href="js/store.js" />
+  <link rel="modulepreload" href="js/dem.js" />
+  <link rel="modulepreload" href="js/colors.js" />
+  <link rel="modulepreload" href="js/profile.js" />
+  <link rel="modulepreload" href="js/flythrough.js" />
+  <link rel="modulepreload" href="js/frame-renderer.js" />
+  <link rel="modulepreload" href="js/stats-view.js" />
+  <link rel="modulepreload" href="js/photos.js" />
+  <link rel="modulepreload" href="js/recorder.js" />
+  <link rel="modulepreload" href="js/video-overlay.js" />
+  <link rel="modulepreload" href="js/search.js" />
+  <link rel="modulepreload" href="js/planner.js" />
+  <link rel="modulepreload" href="js/trails.js" />
+  <link rel="modulepreload" href="js/gps.js" />
+  <link rel="modulepreload" href="js/tools.js" />
+  <link rel="modulepreload" href="js/osmtrails.js" />
+  <link rel="modulepreload" href="js/share.js" />
+  <link rel="modulepreload" href="js/sync.js" />
+  <link rel="modulepreload" href="config.js" />
+  <!-- defer: the page shell paints while the map library downloads; it still runs before js/main.js -->
+  <script defer src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js" crossorigin></script>
 </head>
 <body>
   <div id="app">
@@ -360,7 +387,7 @@
           <button id="btn-record" class="btn btn-ghost btn-sm rec-btn" title="Record the flythrough as a video file">
             <span class="rec-dot"></span> Video
           </button>
-          <button id="btn-exit-fly" class="btn btn-ghost btn-sm" hidden>Exit 3D view</button>
+          <button id="btn-exit-fly" class="btn btn-ghost btn-sm" hidden>Exit<span class="wide">&nbsp;3D view</span></button>
           <div id="fly-options" class="panel fly-options" hidden>
             <div class="fo-title">During the flythrough</div>
             <label class="row"><input type="checkbox" id="chk-stop-photos" /> Pause at photos</label>

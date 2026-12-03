@@ -1,12 +1,16 @@
 // Hike3D service worker: makes the app installable and usable offline.
-// - App files: network first (so updates show up immediately when online), cached copy when offline.
+// - App files: network first (so updates show up immediately when online), cached copy when offline — or when the
+//   network is too slow to answer within a few seconds (weak signal at a trailhead).
+// - Libraries from the CDN (sync, video encoder): fixed versions that never change, so cache first.
 // - Map tiles: cached as you view them (stale-while-revalidate), capped in size, so areas you've looked at
 //   still show offline. This is ordinary browser caching of viewed tiles — no bulk downloading.
 // - Search, routing and trail APIs: always live (not cached).
 
-const SHELL_CACHE = 'hike3d-shell-v9';
+const SHELL_CACHE = 'hike3d-shell-v10';
+const LIB_CACHE = 'hike3d-lib-v1';
 const TILE_CACHE = 'hike3d-tiles-v1';
 const MAX_TILES = 4000;
+const SLOW_NETWORK_MS = 3500;
 
 const SHELL = [
   './', 'index.html', 'css/style.css', 'favicon.svg', 'manifest.webmanifest',
@@ -26,8 +30,10 @@ const TILE_HOSTS = [
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL_CACHE);
-    // Add one by one so a single failure (e.g. CDN hiccup) doesn't abort the install.
-    await Promise.all(SHELL.map((url) => cache.add(new Request(url, { cache: 'reload' })).catch((e) => console.warn('SW: not cached', url, e))));
+    // Add one by one so a single failure (e.g. CDN hiccup) doesn't abort the install. The CDN files are fetched
+    // with CORS, like the page does (crossorigin attribute): an opaque copy could not answer those requests.
+    await Promise.all(SHELL.map((url) => cache.add(new Request(url, { cache: 'reload', mode: /^https?:/.test(url) ? 'cors' : 'same-origin' }))
+      .catch((e) => console.warn('SW: not cached', url, e))));
     await self.skipWaiting();
   })());
 });
@@ -47,27 +53,49 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (TILE_HOSTS.some((re) => re.test(url.hostname)) && (url.hostname !== 's3.amazonaws.com' || url.pathname.startsWith('/elevation-tiles-prod/'))) {
     event.respondWith(tile(event));
+  } else if (url.hostname === 'cdn.jsdelivr.net') {
+    event.respondWith(cacheFirst(event));
   } else if (url.origin === self.location.origin || url.hostname === 'unpkg.com') {
     if (url.pathname.includes('/GPX/')) return; // personal files: never cache
-    event.respondWith(networkFirst(req));
+    event.respondWith(networkFirst(event));
   }
-  // everything else (Photon, BRouter, Waymarked Trails API, …) goes straight to the network
+  // everything else (Photon, BRouter, Waymarked Trails API, Supabase, …) goes straight to the network
 });
 
-async function networkFirst(req) {
+async function networkFirst(event) {
+  const req = event.request;
   const cache = await caches.open(SHELL_CACHE);
-  try {
-    // 'no-cache' revalidates with the server every time (cheap 304s), so a new deploy shows up on the next
-    // load instead of after GitHub Pages' 10-minute browser cache expires.
-    const res = await fetch(req, { cache: 'no-cache' });
+  const cached = () => cache.match(req, { ignoreSearch: true });
+  // 'no-cache' revalidates with the server every time (cheap 304s), so a new deploy shows up on the next
+  // load instead of after GitHub Pages' 10-minute browser cache expires.
+  const fromNetwork = fetch(req, { cache: 'no-cache' }).then((res) => {
     if (res.ok) cache.put(req, res.clone());
     return res;
+  });
+  try {
+    // A connection that is technically up but barely moving shouldn't keep the app from opening.
+    const slow = new Promise((resolve) => setTimeout(resolve, SLOW_NETWORK_MS, null));
+    const res = await Promise.race([fromNetwork, slow]);
+    if (res) return res;
+    const hit = await cached();
+    if (hit) { event.waitUntil(fromNetwork.catch(() => {})); return hit; } // the fresh copy still lands in the cache
+    return await fromNetwork;
   } catch (e) {
-    const hit = await cache.match(req, { ignoreSearch: true });
+    const hit = await cached();
     if (hit) return hit;
     if (req.mode === 'navigate') return (await cache.match('index.html')) || Response.error();
     throw e;
   }
+}
+
+async function cacheFirst(event) {
+  const req = event.request;
+  const cache = await caches.open(LIB_CACHE);
+  const hit = await cache.match(req);
+  if (hit) return hit;
+  const res = await fetch(req);
+  if (res.ok) cache.put(req, res.clone());
+  return res;
 }
 
 let putsSinceTrim = 0;

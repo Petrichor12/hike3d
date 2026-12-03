@@ -137,7 +137,7 @@ export class Flythrough {
 
   /* ── controls ───────────────────────────────────── */
   async play() {
-    if (!this.rs) return;
+    if (!this.rs || this._introRunning || this._manual) return; // (a second click while flying in must not cut the intro)
     if (this.d >= this.total - 0.5 && !this.hold) this.seek(0);
     this.playing = true;
     this._v = 0; // ease in from standstill
@@ -419,6 +419,9 @@ export class Flythrough {
     this._introDone = false;
     this._saved = GESTURES.filter((g) => this.map[g]?.isEnabled());
     this._saved.forEach((g) => this.map[g].disable());
+    // With MapLibre's touch handlers off the canvas would fall back to the browser's own gestures
+    // (pull-to-refresh, page pinch-zoom) in the middle of a flythrough.
+    this.map.getCanvasContainer().style.touchAction = 'none';
     this._emitState();
   }
 
@@ -428,11 +431,40 @@ export class Flythrough {
     this._introDone = false;
     this._introToken = null;
     this._saved?.forEach((g) => this.map[g].enable());
+    this.map.getCanvasContainer().style.touchAction = '';
     holdTerrainElevation(this.map, false);
-    // Drop the follow-cam padding without visually jumping: re-centre on what's in the middle of the screen.
-    const c = this.map.getContainer();
-    const mid = this.map.unproject([c.clientWidth / 2, c.clientHeight / 2]);
-    this.map.jumpTo({ center: mid, padding: { top: 0, bottom: 0, left: 0, right: 0 } });
+    this._dropPadding();
+  }
+
+  /**
+   * Remove the follow-cam padding (the hiker sits below the middle of the screen) without moving the camera:
+   * the new centre is the ground in the middle of the screen, and zoom and pitch are whatever the camera's
+   * actual distance and angle to that point are. (Keeping zoom and pitch made the camera hop forward by up to
+   * 0.7× its distance on leaving the flythrough.)
+   */
+  _dropPadding() {
+    const map = this.map, tr = map.transform;
+    const none = { top: 0, bottom: 0, left: 0, right: 0 };
+    const c = map.getContainer();
+    const mid = map.unproject([c.clientWidth / 2, c.clientHeight / 2]);
+    const opts = { center: mid, padding: none };
+    try {
+      const camAlt = (tr._mercatorTransform || tr).getCameraAltitude?.();
+      const cam = tr.getCameraLngLat?.();
+      const midEle = map.terrain ? map.terrain.getElevationForLngLatZoom(mid, tr.tileZoom) : 0;
+      if (cam && Number.isFinite(camAlt) && Number.isFinite(midEle) && camAlt > midEle + 5) {
+        const dOld = Math.hypot(cam.distanceTo(map.getCenter()), camAlt - tr.elevation);
+        const flat = cam.distanceTo(mid), dNew = Math.hypot(flat, camAlt - midEle);
+        if (dOld > 0 && dNew > 0 && Math.abs(Math.log2(dOld / dNew)) < 2.5) { // (a wild value means the lookup failed: plain re-centre)
+          opts.zoom = map.getZoom() + Math.log2(dOld / dNew);
+          opts.pitch = Math.min(map.getMaxPitch(), (Math.atan2(flat, camAlt - midEle) * 180) / Math.PI);
+          opts.elevation = midEle;
+        }
+      }
+    } catch (e) {
+      console.warn('Could not keep the camera in place while leaving the flythrough', e);
+    }
+    map.jumpTo(opts);
   }
 
   _emitState() { this.onState?.({ playing: this.playing, active: this.active, holding: !!this.hold }); }

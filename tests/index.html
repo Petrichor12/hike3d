@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hike3D tests</title>
+  <style>
+    body { font: 14px/1.5 system-ui, sans-serif; margin: 24px; background: #151c19; color: #e7eee9; }
+    h1 { font-size: 18px; }
+    li { list-style: none; padding: 2px 0; }
+    .pass::before { content: "✓ "; color: #5fd35f; }
+    .fail::before { content: "✗ "; color: #ff5d5d; }
+    .fail { color: #ff9d9d; }
+    code { color: #8c9e95; }
+  </style>
+</head>
+<body>
+  <h1>Hike3D — sync engine checks</h1>
+  <p id="summary">Running…</p>
+  <ul id="list"></ul>
+  <script type="module">
+    import { runSyncTests } from './sync-tests.js';
+    const results = await runSyncTests();
+    const failed = results.filter((r) => !r.pass);
+    document.getElementById('summary').textContent = `${results.length - failed.length} of ${results.length} passed`;
+    document.getElementById('list').innerHTML = results.map((r) => `<li class="${r.pass ? 'pass' : 'fail'}">${r.name}${r.pass ? '' : ` <code>${JSON.stringify(r.detail ?? '')}</code>`}</li>`).join('');
+    window.__results = results;
+  </script>
+</body>
+</html>

@@ -3,6 +3,7 @@ import { fmtDist, fmtInt } from './geo.js';
 import { gradeColor } from './colors.js';
 
 function niceStep(raw) {
+  if (!(raw > 0) || !Number.isFinite(raw)) return 1; // a zero-length route must not give a step of 0 (endless loop)
   const p = 10 ** Math.floor(Math.log10(raw));
   const f = raw / p;
   return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;

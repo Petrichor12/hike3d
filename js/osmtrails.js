@@ -61,7 +61,8 @@ function collectPieces(map, name, into = new Map()) {
 
 /** What path is under a screen point: { name, cls, sub, surface, lngLat } or null. */
 export function pathAt(map, point) {
-  const hit = map.queryRenderedFeatures([[point.x - 6, point.y - 6], [point.x + 6, point.y + 6]], { layers: ['osm-paths-hit'] })[0];
+  if (!map.getLayer('osm-paths')) return null;
+  const hit = map.queryRenderedFeatures([[point.x - 9, point.y - 9], [point.x + 9, point.y + 9]], { layers: ['osm-paths'] })[0];
   if (!hit) return null;
   const ll = map.unproject(point);
   const p = [ll.lng, ll.lat];

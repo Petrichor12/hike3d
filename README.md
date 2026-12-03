@@ -22,7 +22,7 @@ That serves the folder at http://localhost:8765 with caching off, so edits show 
 ## Using it
 
 - **Import:** drag files anywhere onto the page, or click **Add hikes**.
-  - Formats: GPX, KML, TCX and GeoJSON. Many files at once are fine; duplicates are skipped.
+  - Formats: GPX, KML, TCX and GeoJSON. Many files at once are fine (a few hundred take seconds, with a progress note); duplicates are skipped.
   - If a file has no elevation, it's filled in from the terrain model automatically.
 - **Completed or planned:** every hike is either **Planned** or **Completed** (with the date you hiked it).
   - Toggle it on the hike page, or tick the circle next to it in the library.
@@ -40,7 +40,7 @@ That serves the folder at http://localhost:8765 with caching off, so edits show 
   - Download as GPX, or delete.
 - **Stats** (sidebar footer): progress, totals for completed and still-to-do hikes, progress by region, distance by year, and records (longest, most climbing, highest).
 - **Backup / Restore** (sidebar footer):
-  - **Backup** downloads your whole library, including status, notes, tags and photos, as one `.json` file. Do this now and then: hikes live only in this browser's storage.
+  - **Backup** downloads your whole library, including status, notes, tags, photos and the original GPX files, as one `.json` file. Do this now and then, unless you use sync: hikes otherwise live only in this browser's storage.
   - **Restore** (or dropping the file on the page) merges it back in, keeping whichever copy of each hike was edited most recently.
 - **Map layers** (top right):
   - Topo / Satellite / Streets. Satellite loads one zoom level of extra detail, so it stays sharp on high-DPI screens and in tilted 3D views.
@@ -154,7 +154,13 @@ Then press **Sync** (sidebar footer), enter your email, and click the link or ty
 
 **How**
 - Changes sync a few seconds after you make them, when the app regains focus, when you come back online, and every 5 minutes.
-- If the same hike was edited on two devices, the latest edit wins.
+- Every sync first fetches what changed on the server and merges it hike by hike, then uploads what is still newer on this device. A device that was offline for a while can't overwrite newer edits made elsewhere.
+- If the same hike was edited on two devices, the latest edit wins. The same goes for deleting: an edit made after a hike was deleted elsewhere brings it back, a deletion made after an edit removes it.
+- Changes made while offline (or before the sync service could be reached) are remembered and go up on the next sync.
+- Deleting hikes while **signed out** only affects this device; signing in again brings them back.
+- Signing in with a different account on a device that already holds hikes asks first, because those hikes would be added to that account.
+- One photo that fails to upload or download doesn't hold up the rest; it is retried on the next sync.
+- The app can be open in two tabs (or the installed app next to a browser tab): each picks up the other's changes.
 
 **Limits**
 - Supabase's built-in email sender only sends a few sign-in emails per hour, which is plenty for personal use; a custom SMTP sender lifts that.
@@ -199,18 +205,31 @@ Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify D
 | `js/dem.js` | Elevation lookup straight from terrain tiles |
 | `js/colors.js` | Data colour ramps (elevation, steepness) |
 | `js/geo.js` | Distance, stats, resampling, heading smoothing, formatting |
-| `js/store.js` | IndexedDB persistence (hikes and photos) |
+| `js/store.js` | IndexedDB persistence (hikes, photos, original GPX files); packed point storage; change events across tabs |
 | `js/tools.js` | Map tools wiring: place search, planner, trails, GPS recording |
 | `js/search.js` | Place search box (Photon geocoder) |
 | `js/planner.js` | Route planner (BRouter snapping, straight segments, draggable points) |
 | `js/osmtrails.js` | Traces OpenStreetMap paths from the vector tiles into whole trails; named paths in view |
-| `js/sync.js` | Sync engine (push/pull, tombstones, last-edit-wins, photo files) and the Supabase connection |
+| `js/sync.js` | Sync engine (pull, merge by last edit, push; timestamped deletions; photo files) and the Supabase connection |
+| `tests/` | Sync engine checks with simulated devices: open `http://localhost:8765/tests/` |
 | `config.js`, `supabase/schema.sql` | Sync settings (public) and the database setup script |
 | `js/share.js` | Share links (route packed into the URL), link parsing |
 | `js/trails.js` | Waymarked Trails API: routes in view, details, stitching ways into one line |
 | `js/gps.js` | GPS hike recorder with crash-safe autosave and screen wake lock |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installable app + offline cache |
 | `serve.py` | No-cache local dev server |
+
+## Performance notes
+
+The app is tuned to stay responsive with a few hundred hikes and to keep 3D movement smooth. The main points, for anyone changing the code:
+
+- **Start-up:** the hike list is shown at once from a copy kept from last time, and the library is read *before* the map is created (reading it competes with the map's tile downloads: 0.2 s alone, 2–3 s together). The map reopens where you left it.
+- **Storage:** route points are stored as typed arrays (about 10× faster to read than one small array per point), and the original GPX text lives in its own database, read only when you download the file.
+- **Library on the map:** all hikes stay loaded in the map; opening a hike, filtering and searching only hide or show features. Lines are simplified to about 2.5 m. Nothing re-sends the whole library on a click.
+- **3D:** every layer draped on the terrain (basemap, hillshade, paths, routes) comes first in the layer order, pins and labels last. A pin or label layer in between makes MapLibre draw the terrain once more per split.
+- **3D terrain tiles** are declared 512 px with a finer mesh, which gives the same surface detail from far fewer tiles; route sources are capped at zoom 13–14.
+- **No per-frame GPU read-backs:** the scale bar, the view-settling after a drag and marker placement all avoid reading pixels back from the graphics card, which stalls rendering.
+- `js/map.js` contains several small patches of MapLibre 5.24 internals (each explained where it is). They are written to do nothing if those internals change, but re-test 3D movement and the flythrough when upgrading MapLibre.
 
 ## Data sources
 

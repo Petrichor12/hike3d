@@ -212,6 +212,43 @@ export function smoothHeadings(rs, windowMeters) {
   return h;
 }
 
+/**
+ * Douglas–Peucker simplification of a track to [lon, lat] pairs: drops points that sit within `tolerance`
+ * metres of the simplified line. Used for the overview lines of the whole library (GPS recordings carry far
+ * more points than a map line needs); the open hike keeps every point.
+ */
+export function simplifyLine(points, tolerance = 2.5) {
+  const n = points.length;
+  if (n <= 2) return points.map((p) => [p[0], p[1]]);
+  // local flat projection (metres); fine for the few km a hike spans
+  const k = Math.cos(toRad(points[0][1])) * 111320, ky = 111320;
+  const x = new Float64Array(n), y = new Float64Array(n);
+  for (let i = 0; i < n; i++) { x[i] = points[i][0] * k; y[i] = points[i][1] * ky; }
+  const keep = new Uint8Array(n);
+  keep[0] = keep[n - 1] = 1;
+  const tol2 = tolerance * tolerance;
+  const stack = [0, n - 1];
+  while (stack.length) {
+    const b = stack.pop(), a = stack.pop();
+    const dx = x[b] - x[a], dy = y[b] - y[a];
+    const len2 = dx * dx + dy * dy;
+    let worst = -1, worstD = tol2;
+    for (let i = a + 1; i < b; i++) {
+      let px = x[i] - x[a], py = y[i] - y[a];
+      if (len2 > 0) {
+        const t = Math.max(0, Math.min(1, (px * dx + py * dy) / len2));
+        px -= t * dx; py -= t * dy;
+      }
+      const d = px * px + py * py;
+      if (d > worstD) { worstD = d; worst = i; }
+    }
+    if (worst > 0) { keep[worst] = 1; stack.push(a, worst, worst, b); }
+  }
+  const out = [];
+  for (let i = 0; i < n; i++) if (keep[i]) out.push([points[i][0], points[i][1]]);
+  return out;
+}
+
 export function bounds(points) {
   let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
   for (const p of points) {

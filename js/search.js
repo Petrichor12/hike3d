@@ -21,8 +21,12 @@ export function parseCoords(q) {
 
 export function bindPlaceSearch({ input, list, getBias, onPick }) {
   let timer = 0, ctrl = null, results = [], active = -1;
+  let resultsFor = null; // the query the current results answer
+  let seq = 0; // newest search; older answers are dropped
+  let pickWhenReady = false; // Enter was pressed before the answer arrived
 
   const close = () => { list.hidden = true; active = -1; };
+  const cancel = () => { clearTimeout(timer); ctrl?.abort(); ctrl = null; seq++; };
   const render = () => {
     list.innerHTML = results.length
       ? results.map((r, i) => `<li class="${i === active ? 'active' : ''}" data-i="${i}"><b>${esc(r.name)}</b><span>${esc([r.kind, r.where].filter(Boolean).join(' · '))}</span></li>`).join('')
@@ -31,19 +35,25 @@ export function bindPlaceSearch({ input, list, getBias, onPick }) {
   };
   const pick = (r) => {
     if (!r) return;
+    cancel(); // nothing still on its way may reopen the list
+    pickWhenReady = false;
     input.value = r.name;
+    resultsFor = r.name;
     close();
     input.blur();
     onPick(r);
   };
 
   async function search(q) {
+    cancel();
+    const mine = seq;
     const coords = parseCoords(q);
     if (coords) {
       results = [{ name: `${coords[1].toFixed(5)}, ${coords[0].toFixed(5)}`, kind: 'Coordinates', where: '', center: coords }];
+      resultsFor = q;
+      active = 0;
       return render();
     }
-    ctrl?.abort();
     ctrl = new AbortController();
     const params = new URLSearchParams({ q, limit: '7', lang: 'en' });
     const bias = getBias?.();
@@ -52,6 +62,7 @@ export function bindPlaceSearch({ input, list, getBias, onPick }) {
       const res = await fetch(`${PHOTON}?${params}`, { signal: ctrl.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const j = await res.json();
+      if (mine !== seq) return; // a newer search (or a pick) took over
       results = (j.features || []).map((f) => {
         const p = f.properties || {};
         const where = [p.city !== p.name ? p.city : null, p.county, p.state, p.country].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).slice(0, 3).join(', ');
@@ -64,39 +75,51 @@ export function bindPlaceSearch({ input, list, getBias, onPick }) {
           osmValue: p.osm_value,
         };
       });
+      resultsFor = q;
       active = results.length ? 0 : -1;
+      if (pickWhenReady && results.length) return pick(results[0]);
+      pickWhenReady = false;
       render();
     } catch (e) {
-      if (e.name === 'AbortError') return;
+      if (e.name === 'AbortError' || mine !== seq) return;
+      pickWhenReady = false;
       results = [];
+      resultsFor = null;
       list.innerHTML = '<li class="empty">Search is unavailable right now (offline?)</li>';
       list.hidden = false;
     }
   }
 
   input.addEventListener('input', () => {
-    clearTimeout(timer);
+    cancel();
+    pickWhenReady = false;
     const q = input.value.trim();
-    if (q.length < 2) { close(); return; }
+    if (q.length < 2) { results = []; resultsFor = null; close(); return; }
     timer = setTimeout(() => search(q), 350);
   });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      if (!results.length) return;
+      if (!results.length || list.hidden) return;
       e.preventDefault();
       active = (active + (e.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
       render();
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const q = input.value.trim();
-      if (parseCoords(q)) { search(q).then(() => pick(results[0])); return; }
-      pick(results[active] || results[0]);
+      if (q.length < 2) return;
+      // Only pick from results that answer what is typed *now*; otherwise search first and take the top hit.
+      if (resultsFor === q && results.length) { pick(results[active] || results[0]); return; }
+      pickWhenReady = true;
+      search(q);
+      if (resultsFor === q && results.length) pick(results[0]); // coordinates answer at once
     } else if (e.key === 'Escape') {
+      cancel();
+      pickWhenReady = false;
       close();
       input.blur();
     }
   });
-  input.addEventListener('focus', () => { if (results.length && input.value.trim().length >= 2) render(); });
+  input.addEventListener('focus', () => { if (results.length && resultsFor === input.value.trim()) render(); });
   list.addEventListener('mousedown', (e) => {
     const li = e.target.closest('li[data-i]');
     if (li) { e.preventDefault(); pick(results[+li.dataset.i]); }
