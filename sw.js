@@ -6,11 +6,12 @@
 //   still show offline. This is ordinary browser caching of viewed tiles — no bulk downloading.
 // - Search, routing and trail APIs: always live (not cached).
 
-const SHELL_CACHE = 'hike3d-shell-v10';
+const SHELL_CACHE = 'hike3d-shell-v11';
 const LIB_CACHE = 'hike3d-lib-v1';
 const TILE_CACHE = 'hike3d-tiles-v1';
 const MAX_TILES = 4000;
 const SLOW_NETWORK_MS = 3500;
+const TILE_TIMEOUT_MS = 12000; // a tile that takes longer is no use any more; let the map move on
 
 const SHELL = [
   './', 'index.html', 'css/style.css', 'favicon.svg', 'manifest.webmanifest',
@@ -51,6 +52,7 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+  if (url.searchParams.has('probe')) return; // the app asking "is this map server alive?": must reach the real network
   if (TILE_HOSTS.some((re) => re.test(url.hostname)) && (url.hostname !== 's3.amazonaws.com' || url.pathname.startsWith('/elevation-tiles-prod/'))) {
     event.respondWith(tile(event));
   } else if (url.hostname === 'cdn.jsdelivr.net') {
@@ -103,7 +105,12 @@ async function tile(event) {
   const req = event.request;
   const cache = await caches.open(TILE_CACHE);
   const hit = await cache.match(req);
-  const refresh = fetch(req).then(async (res) => {
+  // (with a time limit: a tile server that accepts connections but never answers would otherwise keep the map
+  // "loading" for as long as the browser is willing to wait)
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), TILE_TIMEOUT_MS);
+  const refresh = fetch(req, { signal: ctrl.signal }).then(async (res) => {
+    clearTimeout(timer);
     if (res.ok || res.type === 'opaque') {
       await cache.put(req, res.clone());
       if (++putsSinceTrim >= 100) { putsSinceTrim = 0; trim(cache); }

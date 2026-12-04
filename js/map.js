@@ -96,7 +96,9 @@ export function createMap(container, settings) {
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
   map.addControl(new ScaleBar(), 'bottom-left');
 
-  map.on('load', () => {
+  // 'style.load', not 'load': the latter also waits for the first screenful of tiles, and a tile server that is
+  // down or slow would hold up everything that hangs on it (it once took the whole app with it for ~30 s).
+  map.once('style.load', () => {
     try {
       map.setSky({
         'sky-color': '#79aee6',
@@ -394,7 +396,7 @@ function autoTerrain(map, exaggeration) {
   };
   map.on('pitch', sync);
   map.on('moveend', sync);
-  map.once('load', sync);
+  map.once('style.load', sync);
 }
 
 // Vertices per terrain tile edge (MapLibre's default is 128). With the 512 px DEM tiles above, 240 gives the

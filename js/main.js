@@ -66,7 +66,8 @@ await Promise.race([recordsLoading, new Promise((r) => setTimeout(r, 1200))]);
 
 const hadSavedView = !!settings.view && !readHash().embed;
 const map = createMap('map', hadSavedView ? settings : { ...settings, view: null });
-const mapLoaded = new Promise((r) => map.once('load', r));
+// Ready = the map's style is in (layers can be added). Not its 'load' event, which waits for tiles to arrive.
+const mapLoaded = new Promise((r) => map.once('style.load', r));
 
 /** Remember the camera so the next visit opens on the same view. */
 function rememberView() {
@@ -2056,6 +2057,9 @@ async function init() {
   performance.mark('h3d:library'); // the real list is on screen
   if (pendingOpen && tracks.has(pendingOpen) && location.hash.length <= 1) select(pendingOpen);
   pendingOpen = null;
+  // Sync, offline support and the rest don't need the map either. Starting them now means a tab opened in the
+  // background (where the map can't draw, so it never finishes loading until you look at it) still syncs.
+  startServices();
   await mapLoaded;
   performance.mark('h3d:map');
   updateMapTracks();
@@ -2074,12 +2078,64 @@ async function init() {
     if (shown.length && !embedMode) fitTracks(shown, 3000);
   }
   rememberView();
+  watchBasemap();
   window.addEventListener('hashchange', () => { if (!ignoreHashChange) openFromLink(); });
+}
+
+/**
+ * The basemap servers are free community services and are sometimes down. If the chosen one gives nothing but
+ * errors, show another one for this visit (the saved choice is kept, so it is tried again next time) and say so.
+ */
+function watchBasemap() {
+  const seen = {}; // source id → { ok, failed }
+  const count = (id) => (seen[id] ||= { ok: 0, failed: 0 });
+  let fellBack = false;
+  map.on('data', (e) => { if (e.tile && e.sourceId?.startsWith('bm-') && e.tile.state === 'loaded') count(e.sourceId).ok++; });
+  map.on('error', (e) => {
+    const id = e.sourceId;
+    if (!id) { console.error(e.error || e); return; } // not a tile: keep it visible in the console
+    if (!id.startsWith('bm-')) return;
+    const c = count(id);
+    c.failed++;
+    const key = id.slice(3);
+    if (key === settings.basemap && !c.ok && c.failed >= 6) fallBack(key);
+  });
+  const fallBack = (key) => {
+    if (fellBack || key !== settings.basemap || navigator.onLine === false) return;
+    const other = key === 'streets' ? 'satellite' : 'streets';
+    fellBack = true;
+    setBasemap(map, other);
+    setLayerVisible(map, 'hillshade', hillshadeOn({ ...settings, basemap: other }));
+    $$('#basemap-seg button').forEach((b, i) => b.classList.toggle('active', Object.keys(BASEMAPS)[i] === other));
+    toast(`The ${BASEMAPS[key].label} map server isn’t answering right now — showing ${BASEMAPS[other].label} instead. Switch back any time under Map layers.`, true);
+  };
+  // Ask the chosen basemap's server for one tiny tile straight away. If it can't be reached at all, switch now
+  // rather than after the ~20 s a browser takes to give up on each tile. (A slow but living server passes.)
+  (async () => {
+    const key = settings.basemap;
+    const url = `${BASEMAPS[key].tiles[0].replace('{z}', '0').replace('{x}', '0').replace('{y}', '0')}?probe=${Date.now()}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    let reachable = true;
+    try {
+      const res = await fetch(url, { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
+      reachable = res.type === 'opaque' || res.ok;
+    } catch {
+      reachable = false;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!reachable && !count(`bm-${key}`).ok) fallBack(key);
+  })();
+}
+
+/** Everything that runs alongside the app and doesn't depend on the map. */
+function startServices() {
   initSync();
   // Another tab of the app (or the installed app) changed the library: pick it up here too.
   let otherTab = 0;
   store.onOtherTabChange(() => { clearTimeout(otherTab); otherTab = setTimeout(reloadFromStore, 400); });
-  if (!embedMode && !(await store.isPersistent())) toast('Browser storage unavailable — hikes will not be saved between visits', true);
+  if (!embedMode) store.isPersistent().then((ok) => { if (!ok) toast('Browser storage unavailable — hikes will not be saved between visits', true); });
 
   // Installable app + offline support
   if (!embedMode && 'serviceWorker' in navigator && (window.isSecureContext || location.hostname === 'localhost')) {

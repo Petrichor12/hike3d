@@ -223,7 +223,8 @@ Upload the whole folder (minus `GPX/` if you like) to any static host: Netlify D
 
 The app is tuned to stay responsive with a few hundred hikes and to keep 3D movement smooth. The main points, for anyone changing the code:
 
-- **Start-up:** the hike list is shown at once from a copy kept from last time, and the library is read *before* the map is created (reading it competes with the map's tile downloads: 0.2 s alone, 2–3 s together). The map reopens where you left it.
+- **Start-up:** the hike list is shown at once from a copy kept from last time, and the library is read *before* the map is created (reading it competes with the map's tile downloads: 0.2 s alone, 2–3 s together). The map reopens where you left it. Nothing waits for map tiles to arrive: the tools, sync and offline support start as soon as the map's style is in.
+- **Map servers that are down:** the basemaps come from free community servers. If the one you picked can't be reached, the app shows Streets (or Satellite) for that visit and says so; your saved choice is kept and tried again next time.
 - **Storage:** route points are stored as typed arrays (about 10× faster to read than one small array per point), and the original GPX text lives in its own database, read only when you download the file.
 - **Library on the map:** all hikes stay loaded in the map; opening a hike, filtering and searching only hide or show features. Lines are simplified to about 2.5 m. Nothing re-sends the whole library on a click.
 - **3D:** every layer draped on the terrain (basemap, hillshade, paths, routes) comes first in the layer order, pins and labels last. A pin or label layer in between makes MapLibre draw the terrain once more per split.
