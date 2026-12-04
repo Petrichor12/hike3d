@@ -1,12 +1,13 @@
 // Hike3D service worker: makes the app installable and usable offline.
 // - App files: network first (so updates show up immediately when online), cached copy when offline — or when the
 //   network is too slow to answer within a few seconds (weak signal at a trailhead).
-// - Libraries from the CDN (sync, video encoder): fixed versions that never change, so cache first.
+// - Libraries from the CDNs (the map library, sync, video encoder): fixed versions that never change, so cache
+//   first. (Re-checking the map library with its CDN on every start cost 0.3-2 s before the app could run.)
 // - Map tiles: cached as you view them (stale-while-revalidate), capped in size, so areas you've looked at
 //   still show offline. This is ordinary browser caching of viewed tiles — no bulk downloading.
 // - Search, routing and trail APIs: always live (not cached).
 
-const SHELL_CACHE = 'hike3d-shell-v11';
+const SHELL_CACHE = 'hike3d-shell-v12';
 const LIB_CACHE = 'hike3d-lib-v1';
 const TILE_CACHE = 'hike3d-tiles-v1';
 const MAX_TILES = 4000;
@@ -22,6 +23,8 @@ const SHELL = [
   'https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js',
   'https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css',
 ];
+
+const PINNED = /@\d+\.\d+\.\d+\//; // a URL with an exact version in it, e.g. /maplibre-gl@5.24.0/dist/…
 
 const TILE_HOSTS = [
   /(^|\.)tile\.opentopomap\.org$/, /^tile\.openstreetmap\.org$/, /^server\.arcgisonline\.com$/,
@@ -55,7 +58,7 @@ self.addEventListener('fetch', (event) => {
   if (url.searchParams.has('probe')) return; // the app asking "is this map server alive?": must reach the real network
   if (TILE_HOSTS.some((re) => re.test(url.hostname)) && (url.hostname !== 's3.amazonaws.com' || url.pathname.startsWith('/elevation-tiles-prod/'))) {
     event.respondWith(tile(event));
-  } else if (url.hostname === 'cdn.jsdelivr.net') {
+  } else if (url.hostname === 'cdn.jsdelivr.net' || (url.hostname === 'unpkg.com' && PINNED.test(url.pathname))) {
     event.respondWith(cacheFirst(event));
   } else if (url.origin === self.location.origin || url.hostname === 'unpkg.com') {
     if (url.pathname.includes('/GPX/')) return; // personal files: never cache
@@ -92,9 +95,9 @@ async function networkFirst(event) {
 
 async function cacheFirst(event) {
   const req = event.request;
-  const cache = await caches.open(LIB_CACHE);
-  const hit = await cache.match(req);
+  const hit = await caches.match(req); // any of our caches: the map library is stored with the app files at install
   if (hit) return hit;
+  const cache = await caches.open(LIB_CACHE);
   const res = await fetch(req);
   if (res.ok) cache.put(req, res.clone());
   return res;
