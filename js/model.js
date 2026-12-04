@@ -1,5 +1,5 @@
 // Hike records: what's stored, defaults for older/imported records, and the derived in-memory track.
-import { cumulativeDistances, computeStats, bounds, haversine } from './geo.js';
+import { cumulativeDistances, computeStats, bounds, haversine, unwrapLongitudes } from './geo.js';
 
 /** Identity colours for routes (assigned in order on import, never re-shuffled). */
 export const PALETTE = ['#ff7a45', '#4cc9f0', '#f72585', '#b5e48c', '#ffd166', '#9b5de5', '#06d6a0', '#ef476f', '#00bbf9', '#fee440', '#f15bb5', '#90be6d'];
@@ -28,6 +28,25 @@ export function splitName(name) {
 }
 
 export const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+
+/**
+ * An id made from the route itself, for imported files and saved trails: the same file imported on two devices
+ * gets the same id, so once both have synced it is one hike instead of two. Coordinates are rounded to ~10 cm;
+ * the result is shaped like the random ids (a version-8 UUID).
+ */
+export async function routeId(points) {
+  try {
+    const parts = new Array(points.length);
+    for (let i = 0; i < points.length; i++) parts[i] = `${Math.round(points[i][0] * 1e6)},${Math.round(points[i][1] * 1e6)}`;
+    const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(parts.join(';'))));
+    d[6] = (d[6] & 0x0f) | 0x80; // version 8 ("custom")
+    d[8] = (d[8] & 0x3f) | 0x80; // RFC 4122 variant
+    const h = [...d.subarray(0, 16)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  } catch {
+    return newId(); // no Web Crypto (a page that isn't https): a random id, as before
+  }
+}
 
 /** Fill in defaults so records from Stage 1 (or fresh imports) have every Stage 2 field. */
 export function normalizeRecord(rec) {
@@ -82,7 +101,8 @@ export function buildTrack(rec, prev) {
   const r = normalizeRecord(rec);
   const pts = effectivePoints(r);
   const dist = cumulativeDistances(pts);
-  return { ...r, pts, dist, fid: prev?.fid ?? fidSeq++, stats: computeStats(pts, dist), bounds: bounds(pts), rs: null };
+  // (bounds of a route across the 180° meridian run past 180 instead of spanning the whole world)
+  return { ...r, pts, dist, fid: prev?.fid ?? fidSeq++, stats: computeStats(pts, dist), bounds: bounds(unwrapLongitudes(pts)), rs: null };
 }
 
 export function toRecord(t) {

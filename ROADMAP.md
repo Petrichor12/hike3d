@@ -86,11 +86,20 @@ A full review of the code, measured with a 240-hike test library.
 - **Storage:** compact point format, original files stored separately, changes shared between tabs.
 - **Fixes:** previews no longer saved by accident, video start/stop edge cases, phone layout of the flythrough bar, place-search and trail-finder races, planner Reverse + Back to start, GPS recorder error messages and safer Finish, keyboard shortcuts stealing Space from buttons, and more.
 
+Follow-ups (same week):
+- **Start-up** no longer waits for map tiles, so a map server that is down can't hold up the app; if the chosen basemap can't be reached, another one is shown for that visit. The map library loads from the offline cache.
+- **Same hike imported on two devices** becomes one hike after syncing: imported files get an id made from the route itself, and the copy that has been edited (ticked off, notes) wins over a fresh import.
+- **Steeply tilted 3D views:** clicking and hovering hikes, pins and paths works again past ~60° tilt (a MapLibre bug made every map query come back empty there), and tracing a path no longer stops early.
+- **Routes across the 180° meridian** (Fiji, Chukotka, the Aleutians) are framed, drawn and flown the short way.
+- **Phones:** pinch to zoom during a flythrough (only one finger was followed before); the map credits fold to their ⓘ button after a few seconds instead of covering the bottom of the map every time they change.
+- **3D camera:** the step that keeps the view still when sharper terrain arrives could call itself in a loop at extreme tilt until the browser gave up; now it runs once at a time.
+- Checked: a smooth (frame-by-frame) video render runs through to a playable 1080p MP4.
+
 ### Known limits after the audit
 - 3D frame rate is bounded by MapLibre's terrain rendering on integrated graphics (roughly 25–35 fps on a mid-range laptop at full-screen size).
-- Routes that cross the 180° meridian are not handled (framing and flythrough go the long way round).
-- Tracing a path from the map in a steeply tilted view can stop early; flatten the view for long traces.
+- Near the horizon in an almost flat view (over ~75° tilt) a click can land on the wrong spot; tilt back a little.
 - Sync still relies on each device's clock for "latest edit wins".
+- A hike already in the account with an old (random) id and imported again on a device that hasn't synced yet still shows twice; delete one.
 
 ## Notes / known issues
 

@@ -478,25 +478,42 @@ export class Flythrough {
       this._kick();
     }, { passive: false });
 
-    let drag = null;
+    // One finger (or the mouse): drag to orbit and tilt. Two fingers: pinch to zoom, like the wheel.
+    const fingers = new Map(); // pointerId → last position
+    let spread = 0; // distance between two fingers at the last move
+    const spreadNow = () => {
+      const [a, b] = fingers.values();
+      return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+    };
     el.addEventListener('pointerdown', (e) => {
       if (!this.active || !this._introDone) return;
-      drag = { x: e.clientX, y: e.clientY, id: e.pointerId };
-      el.setPointerCapture(e.pointerId);
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      spread = spreadNow();
+      try { el.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
     });
     el.addEventListener('pointermove', (e) => {
-      if (!drag || e.pointerId !== drag.id) return;
-      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      drag.x = e.clientX;
-      drag.y = e.clientY;
-      this.orbit -= dx * 0.35;
-      this.dp = clamp(this.dp - dy * 0.25, -60, 30);
-      // apply immediately for a direct feel, then let the loop settle
-      this.pitch = clamp(this.preset.pitch + this.dp, 0, 82);
-      if (!this.playing) this._apply();
+      const f = fingers.get(e.pointerId);
+      if (!f) return;
+      const dx = e.clientX - f.x, dy = e.clientY - f.y;
+      f.x = e.clientX;
+      f.y = e.clientY;
+      if (fingers.size >= 2) {
+        const s = spreadNow();
+        if (spread > 20 && s > 20) this.dz = clamp(this.dz + Math.log2(s / spread), -4, 3); // twice as far apart = 1 zoom level
+        spread = s;
+      } else {
+        this.orbit -= dx * 0.35;
+        this.dp = clamp(this.dp - dy * 0.25, -60, 30);
+        // apply immediately for a direct feel, then let the loop settle
+        this.pitch = clamp(this.preset.pitch + this.dp, 0, 82);
+        if (!this.playing) this._apply();
+      }
       this._kick();
     });
-    const up = (e) => { if (drag && e.pointerId === drag.id) drag = null; };
+    const up = (e) => {
+      if (!fingers.delete(e.pointerId)) return;
+      spread = spreadNow(); // lifting one of two fingers mustn't make the other one jump
+    };
     el.addEventListener('pointerup', up);
     el.addEventListener('pointercancel', up);
     el.addEventListener('dblclick', () => { if (this.active) this.resetView(); });

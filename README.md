@@ -22,7 +22,7 @@ That serves the folder at http://localhost:8765 with caching off, so edits show 
 ## Using it
 
 - **Import:** drag files anywhere onto the page, or click **Add hikes**.
-  - Formats: GPX, KML, TCX and GeoJSON. Many files at once are fine (a few hundred take seconds, with a progress note); duplicates are skipped.
+  - Formats: GPX, KML, TCX and GeoJSON. Many files at once are fine (a few hundred take seconds, with a progress note); duplicates are skipped, including the same route under another name.
   - If a file has no elevation, it's filled in from the terrain model automatically.
 - **Completed or planned:** every hike is either **Planned** or **Completed** (with the date you hiked it).
   - Toggle it on the hike page, or tick the circle next to it in the library.
@@ -156,6 +156,7 @@ Then press **Sync** (sidebar footer), enter your email, and click the link or ty
 - Changes sync a few seconds after you make them, when the app regains focus, when you come back online, and every 5 minutes.
 - Every sync first fetches what changed on the server and merges it hike by hike, then uploads what is still newer on this device. A device that was offline for a while can't overwrite newer edits made elsewhere.
 - If the same hike was edited on two devices, the latest edit wins. The same goes for deleting: an edit made after a hike was deleted elsewhere brings it back, a deletion made after an edit removes it.
+- The same file imported on two devices becomes one hike: an imported hike's id is made from its route, so both copies are the same hike to the sync. A fresh, untouched import gives way to the copy that was already edited elsewhere (ticked off, notes, tags), even if it was imported later.
 - Changes made while offline (or before the sync service could be reached) are remembered and go up on the next sync.
 - Deleting hikes while **signed out** only affects this device; signing in again brings them back.
 - Signing in with a different account on a device that already holds hikes asks first, because those hikes would be added to that account.

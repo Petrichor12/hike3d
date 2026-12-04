@@ -111,6 +111,7 @@ export function difficulty(stats) {
  * Returns typed arrays lon/lat/ele plus the step (m) and total length.
  */
 export function resample(points, dist, maxSamples = 4000) {
+  points = unwrapLongitudes(points); // (so the flythrough doesn't swing round the world at the 180° meridian)
   const n = points.length;
   const total = dist[n - 1];
   const m = Math.max(2, Math.min(maxSamples, Math.ceil(total / 2) + 1));
@@ -249,6 +250,26 @@ export function simplifyLine(points, tolerance = 2.5) {
   return out;
 }
 
+/**
+ * A route that crosses the 180° meridian jumps from +179.9° to −179.9°. For anything that draws, frames or
+ * interpolates it, make the longitudes continuous instead (e.g. 179.9 → 180.1; the map and terrain wrap them).
+ * Returns the same array when the route doesn't cross (the usual case), so it costs one pass.
+ */
+export function unwrapLongitudes(points) {
+  let i = 1;
+  for (; i < points.length; i++) if (Math.abs(points[i][0] - points[i - 1][0]) > 180) break;
+  if (i >= points.length) return points;
+  const out = points.slice(0, i);
+  let shift = 0;
+  for (; i < points.length; i++) {
+    const d = points[i][0] - points[i - 1][0];
+    if (d > 180) shift -= 360; else if (d < -180) shift += 360;
+    out.push(shift ? [points[i][0] + shift, ...points[i].slice(1)] : points[i]);
+  }
+  return out;
+}
+
+/** [[west, south], [east, north]]. (For one route, pass it through unwrapLongitudes first.) */
 export function bounds(points) {
   let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
   for (const p of points) {

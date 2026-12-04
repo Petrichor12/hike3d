@@ -207,5 +207,32 @@ export async function runSyncTests() {
     await A.engine.handleUser(A.remote.user);
     ok('other account: asks first; declining signs out again', asked === 1 && A.engine.state === 'signed-out' && A.remote.user === null);
   }
+  { // 13 the same file imported on two devices (same route → same id): one hike, and what was done to it elsewhere survives
+    const s = makeServer(), A = makeDevice(s), B = makeDevice(s);
+    await A.engine.handleUser(A.remote.user);
+    await B.engine.handleUser(B.remote.user);
+    await A.local.putTrack(hike('route', now - 60000, { addedAt: now - 60000, color: '#111111' }));
+    await A.engine.syncNow();
+    await A.local.putTrack(hike('route', now - 30000, { addedAt: now - 60000, color: '#111111', status: 'completed', notes: 'did it' }));
+    await A.engine.syncNow();
+    ok('untouched hike: its own upload coming back is not re-applied', A.remoteChanges === 0, A.remoteChanges);
+    await B.local.putTrack(hike('route', now, { addedAt: now, color: '#222222', hasGpx: true })); // imported later, not edited
+    await B.engine.syncNow(); await A.engine.syncNow();
+    const notes = [A.tracks.get('route')?.notes, B.tracks.get('route')?.notes, s.tables.hikes.get('route').data.notes];
+    ok('same file on two devices: one hike, the edits made elsewhere win', B.tracks.size === 1 && notes.every((n) => n === 'did it'), notes);
+    ok('same file on two devices: the original file kept on this device stays linked', B.tracks.get('route').hasGpx === true);
+  }
+  { // 14 deleted on one device; the same file imported again on another device later → it comes back
+    const s = makeServer(), A = makeDevice(s), C = makeDevice(s);
+    await A.engine.handleUser(A.remote.user);
+    await A.local.putTrack(hike('route', now - 60000, { addedAt: now - 60000 }));
+    await A.engine.syncNow();
+    await A.local.deleteTrack('route');
+    await A.engine.syncNow();
+    await C.local.putTrack(hike('route', now, { addedAt: now })); // imported before signing in on that device
+    await C.engine.handleUser(C.remote.user);
+    await A.engine.syncNow();
+    ok('re-import after a delete elsewhere: the new import stays', C.tracks.has('route') && s.tables.hikes.get('route').deleted === false && A.tracks.has('route'));
+  }
   return results;
 }

@@ -109,6 +109,7 @@ export class SupabaseRemote {
 const photoMeta = ({ image, thumb, ...rest }) => rest;
 const hikeData = ({ gpx, hasGpx, ...rest }) => rest; // the original file stays on the device that imported it
 const isPreview = (id) => String(id).startsWith('preview-');
+const untouched = (rec) => (rec.updatedAt || 0) <= (rec.addedAt || 0); // never edited since it was added
 const emptyMeta = () => ({
   userId: null, signedOut: false, lastPull: {}, lastSync: null,
   dirty: { hikes: {}, photos: {} }, // ids changed here since they were last pushed
@@ -273,7 +274,10 @@ export class SyncEngine {
             changed = true;
             settled.push(row.id);
           }
-        } else if (!mine || (row.data.updatedAt || 0) > (mine.updatedAt || 0)) {
+        } else if (!mine || (row.data.updatedAt || 0) > (mine.updatedAt || 0) || (untouched(mine) && (row.data.updatedAt || 0) !== (mine.updatedAt || 0))) {
+          // (untouched: this device imported the same file as another one — same route, same id — and nobody
+          // edited it here since. The copy on the server may carry edits, ticks and notes: it wins even if this
+          // import happened later.)
           const rec = { ...row.data, id: row.id, ...(mine?.hasGpx ? { hasGpx: true } : {}) };
           await this.local.putTrack(rec, { silent: true });
           tracks.set(row.id, rec);

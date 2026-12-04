@@ -8,7 +8,7 @@ import {
   routeGradient, flyToBounds,
 } from './map.js';
 import {
-  PALETTE, buildTrack, toRecord, newId, isLoop, todayIso, splitName, hasGpsElevation, makeBackup, parseBackup,
+  PALETTE, buildTrack, toRecord, newId, routeId, isLoop, todayIso, splitName, hasGpsElevation, makeBackup, parseBackup,
 } from './model.js';
 import { sampleElevations } from './dem.js';
 import { GRADE_CLASSES, ELEVATION_RAMP, cssGradient } from './colors.js';
@@ -194,9 +194,11 @@ async function importFiles(fileList) {
     }
     for (const p of parsed) {
       if (have.has(dupKey(p.name, p.points))) { skipped++; continue; }
+      const id = await routeId(p.points); // the same route already saved under another name counts too
+      if (tracks.has(id)) { skipped++; continue; }
       have.add(dupKey(p.name, p.points));
       const rec = {
-        id: newId(), name: p.name, desc: p.desc, fileName: f.name, format,
+        id, name: p.name, desc: p.desc, fileName: f.name, format,
         color: PALETTE[colorIdx++ % PALETTE.length], addedAt: Date.now(),
         hasGpx: format === 'gpx' && parsed.length === 1, points: p.points, waypoints: p.waypoints,
         lists: settings.listFilter ? [settings.listFilter] : [],
@@ -968,7 +970,7 @@ function cameraNow() {
 function lerpCamera(a, b, t) {
   const pad = (k) => lerp(a.padding?.[k] ?? 0, b.padding?.[k] ?? 0, t);
   const cam = {
-    center: [lerp(a.center[0], b.center[0], t), lerp(a.center[1], b.center[1], t)],
+    center: [a.center[0] + angleDiff(a.center[0], b.center[0]) * t, lerp(a.center[1], b.center[1], t)], // (the short way across 180°)
     zoom: lerp(a.zoom, b.zoom, t),
     pitch: lerp(a.pitch, b.pitch, t),
     bearing: a.bearing + angleDiff(a.bearing, b.bearing) * t,
@@ -1272,8 +1274,16 @@ async function previewTrack(partial, { zoom = true, returnTo = null, previewLabe
 async function savePreview() {
   const t = selected;
   if (!t?.ephemeral) return;
+  const id = await routeId(t.points); // the same trail saved on another device becomes the same hike
+  if (selected !== t) return; // closed or replaced meanwhile
+  if (tracks.has(id)) {
+    select(id);
+    toast(`“${tracks.get(id).title}” is already in your library`);
+    return;
+  }
   tracks.delete(t.id);
-  const saved = buildTrack({ ...toRecord(t), id: newId(), addedAt: Date.now(), updatedAt: Date.now() }, t);
+  const now = Date.now();
+  const saved = buildTrack({ ...toRecord(t), id, addedAt: now, updatedAt: now }, t);
   saved.rs = t.rs;
   tracks.set(saved.id, saved);
   selected = saved;
@@ -1641,7 +1651,7 @@ function nearestDistance(t, lngLat) {
   const c = Math.cos((lngLat.lat * Math.PI) / 180);
   let best = Infinity, bi = 0;
   for (let k = 0; k < m; k++) {
-    const dx = (lon[k] - lngLat.lng) * c, dy = lat[k] - lngLat.lat;
+    const dx = ((((lon[k] - lngLat.lng) % 360) + 540) % 360 - 180) * c, dy = lat[k] - lngLat.lat; // (wrapped: routes across 180°)
     const q = dx * dx + dy * dy;
     if (q < best) { best = q; bi = k; }
   }
@@ -2079,7 +2089,27 @@ async function init() {
   }
   rememberView();
   watchBasemap();
+  foldCreditsOnPhones();
   window.addEventListener('hashchange', () => { if (!ignoreHashChange) openFromLink(); });
+}
+
+/**
+ * On a phone the map credits cover a good part of the map, and MapLibre opens them again every time they change
+ * (switching to 3D adds the terrain credit, a new layer adds its own). Show them, then fold them to their ⓘ
+ * button after a few seconds — unless you opened them yourself. (A tap on ⓘ shows them any time.)
+ */
+function foldCreditsOnPhones() {
+  const box = map.getContainer().querySelector('.maplibregl-ctrl-attrib'); // (it turns "compact" once credits arrive)
+  if (!box) return;
+  let timer = 0, byUser = false;
+  box.addEventListener('click', (e) => { if (e.target.closest('.maplibregl-ctrl-attrib-button')) byUser = !box.classList.contains('maplibregl-compact-show'); }, true);
+  const check = () => {
+    clearTimeout(timer);
+    if (!box.classList.contains('maplibregl-compact-show') || !box.classList.contains('maplibregl-compact') || byUser || map.getContainer().clientWidth > 640) return;
+    timer = setTimeout(() => { if (!byUser) { box.classList.remove('maplibregl-compact-show'); box.removeAttribute('open'); } }, 5000);
+  };
+  new MutationObserver(check).observe(box, { attributes: true, attributeFilter: ['class'] });
+  check();
 }
 
 /**

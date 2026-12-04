@@ -144,6 +144,43 @@ const lengthOf = (coords) => {
   return d;
 };
 
+const DETAIL_Z = 13; // OSM tiles from this zoom on carry the paths and tracks
+const tileXY = (lon, lat, z) => {
+  const n = 2 ** z, s = Math.sin((Math.max(-85, Math.min(85, lat)) * Math.PI) / 180);
+  return [((Math.floor(((lon + 180) / 360) * n) % n) + n) % n, Math.floor((0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n)];
+};
+
+/**
+ * A test "is the path data around this point loaded in full detail?". Not the same as "on screen": a tilted view
+ * reaches towards the horizon, where only coarse tiles without paths are loaded — an end there is just the edge
+ * of the data, not the end of the trail. So look at the loaded tiles themselves (the ones querySourceFeatures
+ * reads). The tile bookkeeping is MapLibre-internal; without it, fall back to the screen with a margin.
+ */
+function detailLoaded(map) {
+  const tm = map.style?.tileManagers?.osm || map.style?.sourceCaches?.osm;
+  const ids = typeof tm?.getRenderableIds === 'function' ? tm.getRenderableIds() : null;
+  if (!Array.isArray(ids)) {
+    const b = map.getBounds(), mx = (b.getEast() - b.getWest()) * 0.06, my = (b.getNorth() - b.getSouth()) * 0.06;
+    return (p) => p[0] > b.getWest() + mx && p[0] < b.getEast() - mx && p[1] > b.getSouth() + my && p[1] < b.getNorth() - my;
+  }
+  const have = new Set(), zooms = new Set();
+  for (const id of ids) {
+    const c = tm.getTileByID(id)?.tileID?.canonical;
+    if (!c || c.z < DETAIL_Z) continue;
+    have.add(`${c.z}/${c.x}/${c.y}`);
+    zooms.add(c.z);
+  }
+  const covered = (lon, lat) => {
+    for (const z of zooms) { const [x, y] = tileXY(lon, lat, z); if (have.has(`${z}/${x}/${y}`)) return true; }
+    return false;
+  };
+  // the point and a margin around it (a continuation could start up to LINK metres away)
+  return ([lon, lat]) => {
+    const dy = (2 * LINK) / 111320, dx = dy / Math.max(0.05, Math.cos((lat * Math.PI) / 180));
+    return covered(lon, lat) && covered(lon - dx, lat - dy) && covered(lon + dx, lat - dy) && covered(lon - dx, lat + dy) && covered(lon + dx, lat + dy);
+  };
+}
+
 const waitIdle = (map) => new Promise((r) => { const t = setTimeout(r, 6000); map.once('idle', () => { clearTimeout(t); r(); }); });
 
 /**
@@ -158,11 +195,8 @@ export async function traceTrail(map, info, { maxPans = 4, onProgress } = {}) {
   if (!result) return null;
   // An open end well inside the loaded area is a genuine end of the trail (the data around it is all here);
   // only ends near or beyond the edge of what's loaded might continue.
-  const insideLoaded = (p) => {
-    const b = map.getBounds(), mx = (b.getEast() - b.getWest()) * 0.06, my = (b.getNorth() - b.getSouth()) * 0.06;
-    return p[0] > b.getWest() + mx && p[0] < b.getEast() - mx && p[1] > b.getSouth() + my && p[1] < b.getNorth() - my;
-  };
   const settle = (r) => {
+    const insideLoaded = detailLoaded(map);
     if (!r.closedHead && insideLoaded(r.coords[0])) r.closedHead = true;
     if (!r.closedTail && insideLoaded(r.coords[r.coords.length - 1])) r.closedTail = true;
     return r;

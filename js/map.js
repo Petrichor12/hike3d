@@ -1,7 +1,7 @@
 // Map setup: basemaps, 3D terrain, hillshade, trail overlay, and the track layers.
 /* global maplibregl */
 import { gradeColor, rampColor, withAlpha, ELEVATION_RAMP } from './colors.js';
-import { simplifyLine } from './geo.js';
+import { simplifyLine, unwrapLongitudes } from './geo.js';
 
 export const BASEMAPS = {
   topo: {
@@ -92,6 +92,7 @@ export function createMap(container, settings) {
   const start = initialView(settings.view);
   patchTerrainEaseElevation(map, settings.view && start.pitch != null ? start : null);
   keepMarkersOnTerrain(map);
+  fixPitchedQueries(map);
   autoTerrain(map, settings.exaggeration);
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
   map.addControl(new ScaleBar(), 'bottom-left');
@@ -256,7 +257,16 @@ function patchTerrainEaseElevation(map, startView = null) {
   }
   map.on('movestart', (e) => { if (e.originalEvent) target = null; }); // the user took over
 
+  // (The jumps below fire 'moveend' synchronously, which calls settle() again. A solve that doesn't quite converge
+  // — seen at extreme tilt — then recursed until the stack overflowed. One settle at a time; the next DEM tile or
+  // move gets another go.)
+  let settling = false;
   const settle = () => {
+    if (settling) return;
+    settling = true;
+    try { settleNow(); } finally { settling = false; }
+  };
+  const settleNow = () => {
     const terrain = map.terrain;
     if (!terrain || map.__holdElevation || !map.getCenterClampedToGround?.()) return;
     map._elevationFreeze = false;
@@ -341,6 +351,26 @@ function patchTerrainEaseElevation(map, startView = null) {
     get() { return frozen || (!!map.terrain && !map.isMoving()); },
     set(v) { frozen = !!v; },
   });
+}
+
+/**
+ * MapLibre 5.24 bug: in a steeply tilted view (sky in the top corner of the screen) transform.maxPitchScaleFactor()
+ * comes out negative — it unprojects the top-left corner onto the ground, and above the horizon that point lies
+ * behind the camera. Every map query multiplies its search margin by it, so the margin turns negative and
+ * queryRenderedFeatures finds nothing at all: no hover or click on hikes or start pins, no picking a path to trace
+ * (measured at 72° tilt: 0 of 26 route points hit; 26 of 26 at 45°). Replace an unusable value with a generous one
+ * (it only widens the first, coarse search; the exact hit test still decides).
+ */
+function fixPitchedQueries(map) {
+  const merc = map.transform?._mercatorTransform || map.transform;
+  const proto = merc && Object.getPrototypeOf(merc);
+  if (!proto || proto.__pitchScaleFixed || typeof proto.maxPitchScaleFactor !== 'function') return;
+  proto.__pitchScaleFixed = true;
+  const original = proto.maxPitchScaleFactor;
+  proto.maxPitchScaleFactor = function () {
+    const v = original.call(this);
+    return v > 0 ? Math.min(v, 50) : 10;
+  };
 }
 
 /**
@@ -692,7 +722,7 @@ export function trackFeature(t) {
     type: 'Feature',
     id: t.fid,
     properties: { id: t.id, color: t.color, name: t.title, status: t.status },
-    geometry: { type: 'LineString', coordinates: t.points.map((p) => [p[0], p[1]]) },
+    geometry: { type: 'LineString', coordinates: unwrapLongitudes(t.points).map((p) => [p[0], p[1]]) }, // (continuous across 180°)
   };
 }
 
@@ -704,7 +734,7 @@ const lineCache = new WeakMap(); // t.points → simplified [lon, lat] line
 
 function overviewLine(t) {
   let line = lineCache.get(t.points);
-  if (!line) { line = simplifyLine(t.points, 2.5); lineCache.set(t.points, line); }
+  if (!line) { line = simplifyLine(unwrapLongitudes(t.points), 2.5); lineCache.set(t.points, line); }
   return line;
 }
 const overviewProps = (t) => ({ id: t.id, color: t.color, status: t.status });

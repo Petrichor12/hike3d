@@ -129,7 +129,7 @@ export function locateOnTrack(rs, photo) {
     const c = Math.cos((photo.lat * Math.PI) / 180);
     let best = Infinity, bi = 0;
     for (let k = 0; k < rs.m; k++) {
-      const dx = (rs.lon[k] - photo.lon) * c, dy = rs.lat[k] - photo.lat;
+      const dx = ((((rs.lon[k] - photo.lon) % 360) + 540) % 360 - 180) * c, dy = rs.lat[k] - photo.lat; // (wrapped: routes across 180°)
       const q = dx * dx + dy * dy;
       if (q < best) { best = q; bi = k; }
     }
