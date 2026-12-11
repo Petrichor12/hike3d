@@ -147,6 +147,7 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid rgba(255,255,2
 /* while a video is rendered frame by frame the playback controls are off (Stop & save / Discard are on the map) */
 body.rendering .fly-bar, body.rendering .profile-wrap { pointer-events: none; opacity: .55; }
 .fly-bar .btn-icon { width: 34px; height: 34px; border-radius: 50%; }
+#btn-close-bar { order: 1; margin-left: auto; } /* last on a wide bar (right-aligned if it wraps); end of the first row on a phone */
 .readout { display: flex; align-items: baseline; gap: 6px; margin-left: 6px; min-width: 0; font-size: 13.5px; white-space: nowrap; overflow: hidden; }
 .readout .sep { width: 1px; height: 14px; background: var(--border); margin: 0 4px; align-self: center; }
 .spacer { flex: 1; }
@@ -182,6 +183,7 @@ body.rendering .fly-bar, body.rendering .profile-wrap { pointer-events: none; op
   .fly-select select, .speed select { padding: 3px 4px; max-width: 92px; }
   .speed svg, #btn-exit-fly .wide { display: none; }
   #btn-exit-fly { margin-left: auto; }
+  #btn-close-bar { order: 0; margin-left: auto; }
 }
 
 /* ── Stage 2: library tools ─────────────────────────── */

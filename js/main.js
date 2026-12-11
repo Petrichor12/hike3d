@@ -1883,7 +1883,7 @@ function bindUI() {
     if (shown.length) fitTracks(shown, 1600);
   });
   // Close a hike and stay on the map exactly as it is: no zooming out, no library list (the sidebar hides; it
-  // reopens on the library).
+  // reopens on the library). The flythrough bar has the same button, for when the sidebar is hidden.
   $('#btn-close-hike').addEventListener('click', () => {
     deselect();
     setSidebar(false);
@@ -1970,7 +1970,10 @@ function bindUI() {
   $('#btn-play').addEventListener('click', () => fly.toggle());
   $('#btn-restart').addEventListener('click', () => { fly.seek(0); if (!fly.playing) fly.play(); });
   $('#sel-speed').addEventListener('change', (e) => fly.setSpeed(parseFloat(e.target.value)));
-  $('#btn-exit-fly').addEventListener('click', () => fly.stop(true));
+  // Leaving the follow camera keeps the view where it is (the zoom-out to the whole route is only for when
+  // the flythrough plays to the end).
+  $('#btn-exit-fly').addEventListener('click', () => fly.stop(false));
+  $('#btn-close-bar').addEventListener('click', () => { deselect(); setSidebar(false); }); // like ✕ on the hike page
   $('#btn-zoom').addEventListener('click', () => { fly.stop(false); selected && zoomToTrack(selected); });
 
   $('#btn-download').addEventListener('click', async () => {
@@ -2024,7 +2027,7 @@ function bindUI() {
       e.preventDefault();
       fly.toggle();
     }
-    else if (e.key === 'Escape' && fly.active) fly.stop(true);
+    else if (e.key === 'Escape' && fly.active) fly.stop(false);
     else if (fly.active && e.key === 'ArrowRight') fly.seek(fly.d + fly.total * 0.02);
     else if (fly.active && e.key === 'ArrowLeft') fly.seek(fly.d - fly.total * 0.02);
   });

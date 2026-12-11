@@ -358,6 +358,9 @@
             <span id="ro-grade" class="mono muted"></span>
           </div>
           <span id="ro-time" class="mono muted ro-time"></span>
+          <button id="btn-close-bar" class="btn btn-ghost btn-icon" title="Close this hike and stay on the map" aria-label="Close this hike and stay on the map">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
           <div class="spacer"></div>
           <label class="fly-select" title="Camera">
             <svg viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z" /><circle cx="12" cy="13" r="3.5" /></svg>
@@ -387,7 +390,7 @@
           <button id="btn-record" class="btn btn-ghost btn-sm rec-btn" title="Record the flythrough as a video file">
             <span class="rec-dot"></span> Video
           </button>
-          <button id="btn-exit-fly" class="btn btn-ghost btn-sm" hidden>Exit<span class="wide">&nbsp;3D view</span></button>
+          <button id="btn-exit-fly" class="btn btn-ghost btn-sm" title="Leave the follow camera and stay right here (Esc)" hidden>Exit</button>
           <div id="fly-options" class="panel fly-options" hidden>
             <div class="fo-title">During the flythrough</div>
             <label class="row"><input type="checkbox" id="chk-stop-photos" /> Pause at photos</label>

@@ -55,7 +55,8 @@ That serves the folder at http://localhost:8765 with caching off, so edits show 
   - **Pace:** for recordings with timestamps, *As recorded* follows your real speed (slow on climbs, quick on easy stretches, breaks skipped), and a clock shows the time of day.
   - **Pauses** (options button ⚙): holds at photos and waypoints with a caption card, and does a slow 360° orbit at the summit. Each can be switched off.
   - Drag to orbit, drag up/down to tilt, scroll to zoom, double-click to reset.
-  - `Space` plays/pauses, `←`/`→` seek, `Esc` exits.
+  - `Space` plays/pauses, `←`/`→` seek.
+  - **Exit** (or `Esc`) leaves the follow camera and keeps the view where it is; **×** on the bar closes the hike too, also without zooming out. Only a flythrough that plays to the end pulls back to show the whole route.
   - Speed goes from 0.25× to 8×.
 - **Photos** (hike page → *Add photos*, or drop images on an open hike):
   - Placement: by the photo's GPS, else by its capture time if the hike is a timestamped recording, else at the flythrough marker. Scrub the profile and press *Move here* to re-place one.
